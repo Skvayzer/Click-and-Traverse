@@ -425,3 +425,106 @@ specified; how the item behaves on the unit cases is in the findings above. Self
   measurement;
 - freeze;
 - held-out evaluation (checkpoint B).
+
+## Diagnostic D-q0 (after checkpoint A; `scripts/pfv2_diag_q0.py`)
+
+**Question** (parent, while Neon reviews). Unit (a)'s M is the forward optimum around D0 = `straight_walk(kin, cyc)`,
+but check_e evaluates KKT around Dst, a cycle from another take. Is R²_KKT ≈ 0 on the true beam a property of F2 or of
+the test construction?
+
+**Method.**
+- Same Q, τ_a, contact projection and 25 Hz frames as check_e.
+- Beam frames: |x_M − 2.5| < 0.6 m (the unit sanity rule).
+- The method code under `cat_mjlab/pfv2` is unchanged.
+- JSON: `~/nat_data/pfgen/v2/diag_q0/diag_q0.json`.
+
+**1. KKT residual (α = 1) and R²_KKT (α* ≥ 0), q0 = Dst vs q0 = D0.**
+
+| box set | m_clear 100 Hz (cm) | Dst: resid | Dst: R² (α*) | D0: resid | D0: R² (α*) |
+|---|---|---|---|---|---|
+| none | — | 1 | 0 | 1 | 0 |
+| **true** | 5.5 | **0.979** | **0.023** (1.38) | **0.966** | **0.038** (1.48) |
+| z − 0.10 | −4.5 | 1.033 | 0.006 | 1.037 | 0.012 |
+| z − 0.05 | 0.5 | 0.993 | 0.012 | 0.983 | 0.022 |
+| z + 0.05 | 5.6 | 0.986 | 0.017 | 0.979 | 0.027 |
+| z + 0.10 | 7.0 | 0.995 | 0.005 | 0.992 | 0.008 |
+| z + 0.20 | 8.0 | 1.001 | 0.000 | 1.001 | 0.000 |
+| x − 0.30 | −14.9 | 1.148 | 0 | 1.221 | 0 |
+| x − 0.15 | −4.6 | 1.074 | 0.001 | 1.119 | 0.000 |
+| x + 0.15 | −7.8 | 1.029 | 0.003 | 1.032 | 0.007 |
+| x + 0.30 | −17.1 | 1.086 | 0 | 1.126 | 0 |
+| depth × 0.5 | 5.5 | 0.985 | 0.021 | 0.975 | 0.037 |
+| depth × 2.0 | −7.8 | 1.103 | 0.002 | 1.151 | 0.003 |
+
+- On beam frames only: Dst gives 0.971 / R² 0.031; D0 is unchanged, because all of D0's r0 lies on the beam frames.
+- The truth beats every feasible perturbation (m_clear ≥ 0) on both the residual and R², with either q0 and over the
+  window or the beam frames.
+- Swapping Dst for D0 raises R² only from 0.023 to 0.038.
+
+**2. Magnitudes.** Euclidean / A-norm.
+
+| | window | beam frames |
+|---|---|---|
+| ‖r0‖, q0 = Dst | 4.32 / 1.02 | 3.86 / 0.87 (73 % of A² on beam frames) |
+| ‖r0‖, q0 = D0 | 3.82 / 0.85 | 3.82 / 0.85 (100 %) |
+| ‖Jᵀ∇Φ_true‖ | 0.42 / 0.11 | 0.42 / 0.11 |
+
+- The truth's force is about 7.6× smaller than r0 in A-norm, even with the oracle q0.
+- Split of r0 (q0 = D0, A-norm relative to ‖r0‖):
+  - Q part Jᵀ Q(p − p0): 0.08;
+  - acceleration part Jᵀ R(a − a0): 0.94.
+- So r0 is almost entirely the acceleration term.
+
+**3. Forward vs inverse functional.**
+
+| | `synth_cases.forward_solve` | inverse (`kkt.py`) |
+|---|---|---|
+| body points, Q, R | 57 points, Q = 0.01, R = τ_a²Q = 0.0016 | same |
+| kinetic term | ½dt Σ R‖v − v0‖², v = central difference. Its Euler–Lagrange term is a 2-step second difference of the raw M. | R(a − a0), a = 15-point cubic Savitzky–Golay |
+| Φ | dt Σ φ(s; ρ = 0.25) at the 250 frames | Σ φ at 25 Hz frames, ρ = 0.25 |
+| barrier | γ = 1e4 Σ[0.055 − s]₊² at frames + 3 sub-frames | **not modelled** |
+| contacts | κ = 1e3 Σ‖c − c0‖² on the 4 sole corners, stance from D0 | λ projection, stance from M (differs on 2 of 250 frame-foot flags) |
+| joint limits / floor | 1e3 Σ hinge excess² / κ Σ[floor − c_z]₊² | not modelled |
+
+**Gradient norms at M** (Euclidean, in the solver's coordinates, all frames):
+
+| term | j0 | pot | bar | con | jl | fl | total |
+|---|---|---|---|---|---|---|---|
+| norm | 0.312 | 0.011 | 0 | **2.251** | 0 | 0.044 | 2.266 |
+
+- Rebuilding the terms reproduces the solver's cached values exactly.
+- Φ's gradient / dt equals KKTTerm's force for the true beam to a relative error of 1e-7. **The F2 force code is
+  correct.**
+
+**Split of the inverse residual (q0 = D0), A-norm relative to ‖r0‖:**
+- r0(Savitzky–Golay) − r0(forward discretisation): 2.37. The forward's own r0 is 2.82, i.e. 2.8× larger.
+- Forward total gradient after the contact projection: 2.80. M is not stationary in the non-contact directions.
+- With the forward stance flags, the contact force is annihilated (0). Changing the stance flags leaves the truth's
+  residual at 0.9659.
+- Inverse residual with the forward discretisation and stance: truth 0.991, R² 0.015; the truth still beats every
+  perturbation.
+
+**4. Convergence.**
+- Cold start (D0 under the final beam): total gradient 176,442 (barrier 60,546, s_min −9.2 cm).
+- At M: total gradient 2.27, 99 % of it from the contact penalty.
+- Re-solving from M for 360 more L-BFGS iterations:
+  - objective 0.1657 → 0.1340 (−19 %);
+  - total gradient 2.27 → 1.03;
+  - M moves up to 4.6 cm (root) and 0.12 rad (hinges);
+  - s_min 5.501 → 5.497 cm, so the barrier becomes active (6.8e-6).
+- The truth on the re-solved M with D0: residual 0.954, R² 0.056.
+
+**Answer.**
+- The expected result with D0 (residual ≪ 1, R² ≈ 1) does not appear. The q0 swap is not the cause; it moves R²
+  from 0.023 to 0.038.
+- The gap comes from the test construction. In order:
+  1. **The forward solve is not converged.** The stiff contact penalty (κ = 1e3 vs Q = 0.01) dominates its gradient,
+     and its stationarity residual in the non-contact directions is about as large as r0 itself.
+  2. **The two J0 discretisations differ by 2.4× r0.** r0 is almost all acceleration, and the forward's 2-step
+     difference of the raw L-BFGS motion is much rougher than the Savitzky–Golay acceleration.
+  3. **At convergence, the barrier carries the clearance.** The Φ force is 25× smaller than the J0 gradient in
+     Euclidean norm, and the inverse models neither the barrier nor the joint limits.
+- F2's force code is exact, and the truth wins every comparison.
+- A unit (a) that can test R² needs M to be a converged stationary point of the inverse's own functional: the same
+  Savitzky–Golay acceleration form, contacts as constraints, and no barrier (or a barrier included in the inverse).
+- That changes the test construction, so it is held with the other decisions.
