@@ -276,3 +276,17 @@ test-200 to measure the naturalness / success trade-off.
   the cross-check.
 - Report: paired scene-bootstrap CIs for C4-clean, self-penetration time, arm jerk, skate and contact.
 - Queued in the next alternation slot after the retrain jobs.
+
+### 2026-12-02 23:52 S3 seed-0 trainings done (job 347984)
+
+cosC_s0 and wsC_s0 completed all 40k steps in 176.5 min each (3.8 steps/s, two runs sharing one RTX 5000 Ada; job RSS at
+the 40 GB cap but not killed). Checkpoints are in `/l/.../cos/natural/s3/train/{cosC_s0,wsC_s0}/planner.pt`.
+
+Internal held-out monitor at 40k steps (not the gate metric; v1 test + arm val takes, K = 1):
+
+| run | scene collision-free | goal error |
+|---|---|---|
+| cosC_s0 | 0.918 | 0.047 m |
+| wsC_s0 | 0.928 | 0.043 m |
+
+Gate S3 metrics come from `hpc/nat_s3_eval.sbatch`, which runs at the start of job 348315.
