@@ -526,9 +526,14 @@ def refine_box(f, yaw, topo, MB, QB, others, hp=HP):
     f: faces [u0,u1,v0,v1,z0,z1]; topo 'ground' (z0 = 0 fixed) or 'over' (top thickness capped)."""
     movable = [0, 1, 2, 3, 5] if topo == "ground" else [0, 1, 2, 3, 4, 5]
     f = f.copy()
+    tr = hp.get("_trace")              # optional list (videos / figures): records every shrink / grow step; no effect on f
+    if tr is not None:
+        tr.append(dict(yaw=float(yaw), topo=topo, shrink=[], grow=[], final=None))
     for _ in range(200):
         b = _from_faces(f, yaw, role="main")
         c = _clear(MB, [b])[0]
+        if tr is not None:
+            tr[-1]["shrink"].append((f.copy(), float(c)))
         if c >= hp["clear_target"]:
             break
         step = 0.03 if c < -0.05 else (0.015 if c < 0.02 else 0.005)
@@ -583,6 +588,10 @@ def refine_box(f, yaw, topo, MB, QB, others, hp=HP):
         n_ok = int(bad[0]) if len(bad) else len(gs)
         if n_ok:
             f = gs[n_ok - 1]
+        if tr is not None:
+            tr[-1]["grow"].append(f.copy())
+    if tr is not None:
+        tr[-1]["final"] = f.copy()
     return f
 
 
