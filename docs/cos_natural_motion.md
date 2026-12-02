@@ -101,3 +101,18 @@ retargeted feet is fixed (212240b), so the strict gate removes 94 % of the data 
 - Fallback if planned skate misses (NOT started; PI to be told first): clean the motions by contact-based foot locking
   (optimise joint angles through the differentiable FK so planted feet have zero velocity while staying near the
   original pose) instead of discarding data.
+
+### S1 protocol fixed before the first val-R run (BlinkMimic nat-motion 9fe6bfc, `e5nat/s1.py`, `e5nat/s1.sbatch`)
+
+One GPU job: (1) val-R (val takes only), cosC_s0 x unified_s0, seed 7, both speeds, ON flags, configs: base (W10),
+c1ref, c1robot, rtc (c1ref + RTC late cap 1.0 + drop colliding < 2 cm), score (rtc + w_self 1, w_goal 0.02, w_skate
+0.05, w_oog 1, w_arm 0.02), robotscore (score with c1robot), and score + one add-on each (side 45 deg, no offsets,
+min look-ahead 0.8 m, cfg 1.5, cfg 1.0); (2) a combo of every add-on that helped alone (if >= 2); (3) selection:
+J = mean reference replan pelvis velocity jump, SC = mean robot self-penetration time (calibrated rule), C = C4-clean,
+pooled over both speeds; eligible if C >= C_base - 0.02 and SC <= 1.05 SC_base; pick the lowest J, ties within 5 % ->
+higher C; none eligible -> base; (4) test-200 once: base vs the selected config, cosC_s{0,1} x unified_s{0,1,2} x
+{0.15, 0.30} m/s, seed 7, pairs by (planner, tracker, speed, scene); (5) paired bootstrap over scenes (2000 draws).
+Gate S1: relative change of J <= -70 %, of SC <= -50 %, C4-clean difference with CI upper bound >= 0 and mean >= -1 pp.
+Predictions: c1ref/c1robot cut J by 50-80 % (the 0.38 m/s replan jump is mostly the one-sided start tangent and the
+keyframe-0 offset); best-of-K self term cuts SC by 20-50 %; C changes by less than 2 pp. Falsifier: J reduction < 30 %
+with the stitching flags means the jump is not a stitching artefact.
