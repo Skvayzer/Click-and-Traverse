@@ -75,3 +75,29 @@ unique test windows per family including high_step and crawl.
 - Structural: even with no naturalness gate at all the take-hash test split holds only crawl 2 / high_step 3 / duck 13
   unique windows, so ">= 20 test windows per family" cannot be met by thresholds. GATE S2 FAILED; line stopped,
   reported to the parent with the threshold sweep (`s2/gate_threshold_sweep.csv`) for a decision.
+
+### DEVIATION (PI decision 2026-12-02, option B): S2 gate failed; S3 proceeds on a tail-trimmed motion pool
+
+Gate S2 failed with the strict thresholds (numbers above: 1,847 / 28,416 scenes kept, test windows crawl 1, high_step 2;
+self-penetration > 1.5 cm 3.0 %). Why: the retargeted human data itself slides (planted skate median 0.245 m/s over all
+verified scenes, LAFAN1 walking 0.10 m/s with the same measure), and the measurement bug that read 0 skate on pitched
+retargeted feet is fixed (212240b), so the strict gate removes 94 % of the data rather than a bad tail. Decision (PI):
+
+- Option B thresholds (`scripts/cos_v3.py --gate skate=0.30,selfpen_excess=0.03,arm_frames=50`): drop a scene when its
+  planted skate > 0.30 m/s, or it self-penetrates > 3 cm beyond the neutral-walk calibration for >= 3 frames, or a hand is
+  raised (> 0.72 m) while > 0.35 m from every box for >= 1 s. Provenance rules unchanged (PHUMA whitelist incl. 0 %
+  game_motion, multilingual names, verified_pen 100 %, event persistence after levelling).
+- Arms families capped at <= 35 % of planner examples at shard build; the 118 strict open walks kept plus any clean
+  walking B admits, up to ~10 % of examples.
+- Identical motion pool for every planner arm: cosC, wsC and nocfC are built from the same B-kept windows (wsC / nocfC
+  counterparts by scripts/e1_synth.py on exactly those windows; open walks shared by all arms) and trained with the
+  same losses and schedule.
+- Rare families: the ">= 20 unique test windows per family" gate is replaced by kinematic gates for crawl / high_step on
+  val + test takes pooled, plus the closed-loop per-family rows; every crawl / high_step / duck number is printed with
+  its unique takes / windows; rows with <= 3 unique takes are called anecdotal, never a per-family success rate.
+- S3 kinematic gate UNCHANGED: planned skate < 0.08 m/s (median), self-penetration < 1 %, free-space arm raise < 5 %,
+  upright high_step open-loop free >= 60 %, and cosC beats wsC; the data reference row (same metrics on the data chunks of
+  the same situations) is reported next to every planner row, to show whether the losses push plans below the data.
+- Fallback if planned skate misses (NOT started; PI to be told first): clean the motions by contact-based foot locking
+  (optimise joint angles through the differentiable FK so planted feet have zero velocity while staying near the
+  original pose) instead of discarding data.

@@ -533,7 +533,14 @@ def main():
     ap.add_argument("--manifest"); ap.add_argument("--out", required=True); ap.add_argument("--jobs", type=int, default=12)
     ap.add_argument("--gait-bank"); ap.add_argument("--new"); ap.add_argument("--max-clips", type=int, default=1500)
     ap.add_argument("--v2-manifest", default="/l/users/konstantin.smirnov/cos/scenes_v2/manifest.json")
+    ap.add_argument("--gate", default="", help="override gate thresholds, e.g. 'skate=0.30,selfpen_excess=0.03,arm_frames=50' "
+                                               "(S2 option B, docs/cos_natural_motion.md)")
     a = ap.parse_args()
+    for kv in filter(None, a.gate.split(",")):
+        k, v = kv.split("="); assert k in GATE, k
+        GATE[k] = type(GATE[k])(float(v)) if isinstance(GATE[k], int) else float(v)
+    if a.gate:
+        print(json.dumps(dict(gate=GATE)), flush=True)
     dict(mine=cmd_mine, synth=cmd_synth, audit=cmd_audit, walks=cmd_walks, build=cmd_build)[a.cmd](a)
 
 
