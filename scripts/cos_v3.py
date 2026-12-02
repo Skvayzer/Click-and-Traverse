@@ -19,7 +19,7 @@ Builds on scenes v2 (C0-cleaned v1.1). Steps (each a sub-command, run in order; 
                            neutral-walking p99.9 for >= 3 frames
             skate          M's height-weighted planted-foot skating > 0.12 m/s
             arm_unexplained  a hand above 0.72 m while its proxy clearance to every box is > 0.35 m for >= 0.3 s
-  walks   Clean open-space walks (family `open`): 6 s windows of walking clips with no event, straight, 0.3-1.3 m/s, that
+  walks   Clean open-space walks (family `open`): 5 s windows (<= 4 per clip, non-overlapping) of walking clips with no event, straight, 0.3-1.3 m/s, that
           pass selfpen / skate / arm gates; room walls + 0-2 distractors >= 0.5 m from the motion.
   build   OUT/scenes_v3/<source>/scenes.jsonl (+ motions as symlinks), manifest.json, take_split_v3.json (cos_splits hash),
           summary.json with the S2 gate numbers.
@@ -251,6 +251,10 @@ def motion_gates(M):
     ix = [names.index(f"{sd}_sole") for sd in ("left", "right")]
     cen = world["centers"][:, ix].numpy(); hz = G.compiled["half_sizes"][ix].numpy()[None, :, 2]
     low = cen[..., 2] - hz - PHYS_FLOOR
+    # retargeted mocap feet are often pitched, so the flat-sole bottom of a planted foot sits 2-5 cm above the levelled
+    # floor and the contact weight 2 - 2^(h/3 cm) would vanish (skate read 0); heights are taken relative to the clip's own
+    # stance level (p5 of the lower sole), subtracted only when it is above the floor
+    low = low - max(0.0, float(np.percentile(low.min(1), 5)))
     v = np.linalg.norm(np.diff(cen[..., :2], axis=0), axis=-1) / DT
     hm = np.maximum(low[1:], low[:-1]); wgt = np.clip(2 - np.power(2.0, np.clip(hm, 0, None) / 0.03), 0, 1)
     skate = float((wgt * v).sum() / max(1e-6, wgt.sum())) if wgt.sum() > 0 else 0.0
@@ -357,13 +361,13 @@ def _walk_one(job):
     rng = np.random.default_rng(seed)
     q = np.asarray(np.load(Path(c["lib"]) / f"qpos_{c['shard']:03d}.npy", mmap_mode="r")[c["start"]:c["start"] + c["frames"]], np.float64)
     q[:, 2] += dz
-    T = len(q); W = 300; out = []
+    T = len(q); W = 250; out = []                     # 5 s windows (2 s chunk + history + start offsets), 1 s stride
     busy = np.zeros(T, bool)
     for fam, e0, e1, mag, ok in evs:
         busy[max(0, e0 - 50):e1 + 50] = True
-    starts = list(range(0, max(0, T - W), 100)); rng.shuffle(starts)
+    starts = list(range(0, max(0, T - W), 50)); rng.shuffle(starts)
     for s0 in starts:
-        if len(out) >= 3:
+        if len(out) >= 4:
             break
         if busy[s0:s0 + W].any():
             continue
@@ -393,6 +397,7 @@ def _walk_one(job):
                          role="distractor", kind="box")
                 if float(Mb.sep([b])[0].min()) >= 0.5:
                     boxes.append(b); break
+        busy[s0:s0 + W] = True                          # windows of one clip never overlap
         wid = f"{c['clip_id']}__ow{s0}"
         out.append(dict(scene=f"{wid}__open", window=wid, clip=c["clip_id"], source=c["source"], subset=c["subset"],
                         licence=c["licence"], family="open", families=["open"], kinds=["open"], n_obstacles=0,
