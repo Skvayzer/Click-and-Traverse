@@ -110,7 +110,10 @@ c1ref, c1robot, rtc (c1ref + RTC late cap 1.0 + drop colliding < 2 cm), score (r
 min look-ahead 0.8 m, cfg 1.5, cfg 1.0); (2) a combo of every add-on that helped alone (if >= 2); (3) selection:
 J = mean reference replan pelvis velocity jump, SC = mean robot self-penetration time (calibrated rule), C = C4-clean,
 pooled over both speeds; eligible if C >= C_base - 0.02 and SC <= 1.05 SC_base; pick the lowest J, ties within 5 % ->
-higher C; none eligible -> base; (4) test-200 once: base vs the selected config, cosC_s{0,1} x unified_s{0,1,2} x
+higher C; none eligible -> base; (4) test-200 once (canonical file
+`/l/users/konstantin.smirnov/cos/splits_v2/test200.jsonl`, sha256 84c1472798d79e4993766f1f031dfb1b1e934a2a38d3e186500c8df68191c00d,
+200 rows, each naming a folder with `scenes.jsonl` + `motions/<window>.npz`; NOT the C4-corridor rebuild `sets/t200.jsonl`;
+the same file for every test-200 run of S1, S3 and S4): base vs the selected config, cosC_s{0,1} x unified_s{0,1,2} x
 {0.15, 0.30} m/s, seed 7, pairs by (planner, tracker, speed, scene); (5) paired bootstrap over scenes (2000 draws).
 Gate S1: relative change of J <= -70 %, of SC <= -50 %, C4-clean difference with CI upper bound >= 0 and mean >= -1 pp.
 Predictions: c1ref/c1robot cut J by 50-80 % (the 0.38 m/s replan jump is mostly the one-sided start tangent and the
