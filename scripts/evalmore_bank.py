@@ -29,7 +29,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 import cat_mjlab  # noqa: F401,E402
 
 ZCAP = 2.0
-# COS family ranges (verified scenes, G1 scale; docs/cos_eval_more_scenes.md, set inventory)
+# COS family ranges (verified scenes, G1 scale) and Neon's Param-120 ranges (docs/cos_eval_more_scenes.md, set inventory)
 # cat_ppo.envs.g1.constants.DEFAULT_QPOS (copied: importing cat_ppo.envs.g1 pulls in the JAX training envs)
 DEFAULT_QPOS = [0, 0, 0.8, 1, 0, 0, 0, -0.1, 0, 0, 0.3, -0.2, 0, -0.1, 0, 0, 0.3, -0.2, 0, 0, 0, 0,
                 0.2, 0.3, 0, 1.28, 0, 0, 0, 0.2, -0.3, 0, 1.28, 0, 0, 0]
@@ -48,30 +48,31 @@ def proc_specs(a):
             Lg = r.uniform(2.2, 2.6); gy = r.uniform(-0.15, 0.15); wh = r.uniform(0.9, 1.3)
             xo = r.uniform(1.0, 1.4); yaw = r.uniform(-0.2, 0.2); span = wh + 0.45       # full-width parts overrun the walls
             boxes, p = [], {}
-            if arch == "duck_bar":            # COS duck bar bottom p5..p95 = 1.20..1.40 m
-                b = r.uniform(1.20, 1.40); th = r.uniform(0.15, 0.50); d = r.uniform(0.10, 0.40)
+            # ranges: union of the COS family p5..p95 and Gemini Neon's Param-120 ranges (eval plan 1.1); hurdles 0.15..0.35 m
+            if arch == "duck_bar":            # COS duck bar bottom 1.20..1.40 m; Neon 0.95..1.20 m
+                b = r.uniform(0.95, 1.40); th = r.uniform(0.15, 0.50); d = r.uniform(0.10, 0.40)
                 boxes.append(dict(role="obstacle", kind="bar", center=[xo, 0., min(b + th, ZCAP) / 2 + b / 2],
                                   half=[d / 2, span, (min(b + th, ZCAP) - b) / 2], yaw=yaw)); p = dict(bottom=b, depth=d)
-            elif arch == "hurdle":            # COS high_step top 0.12..0.33, depth 0.03..0.28 (min 0.05 here)
-                t = r.uniform(0.12, 0.33); d = r.uniform(0.05, 0.28)
+            elif arch == "hurdle":            # COS high_step top 0.12..0.33 (depth 0.03..0.28); Neon 0.22..0.36; user: 0.15..0.35
+                t = r.uniform(0.15, 0.35); d = r.uniform(0.05, 0.28)
                 boxes.append(dict(role="obstacle", kind="step", center=[xo, 0., t / 2], half=[d / 2, span, t / 2], yaw=yaw))
                 p = dict(top=t, depth=d)
-            elif arch == "slit":              # COS sideways gap p5..p50 = 0.58..1.06 m (arms_in p5..p50 0.61..0.86)
-                g = r.uniform(0.58, 1.06); yc = r.uniform(-0.15, 0.15); d = r.uniform(0.10, 0.50)
+            elif arch == "slit":              # COS sideways gap p5..p50 0.58..1.06 m (arms_in 0.61..0.86); Neon 0.44..0.56
+                g = r.uniform(0.44, 1.06); yc = r.uniform(-0.15, 0.15); d = r.uniform(0.10, 0.50)
                 for sgn in (-1, 1):
                     inner = yc + sgn * g / 2; outer = sgn * span
                     boxes.append(dict(role="obstacle", kind="wall_part", center=[xo, (inner + outer) / 2, ZCAP / 2],
                                       half=[d / 2, abs(outer - inner) / 2, ZCAP / 2], yaw=yaw))
                 p = dict(gap=g, offset=yc, depth=d)
-            elif arch == "hand_counter":      # COS arms_raised counter top 0.62..0.93, gap p5..p50 0.70..0.95
-                h = r.uniform(0.62, 0.93); g = r.uniform(0.70, 0.95); yc = r.uniform(-0.15, 0.15); d = r.uniform(0.5, 1.2)
+            elif arch == "hand_counter":      # COS arms_raised counter top 0.62..0.93, gap 0.70..0.95; Neon z 0.85..1.15, w 0.55..0.70
+                h = r.uniform(0.62, 1.15); g = r.uniform(0.55, 0.95); yc = r.uniform(-0.15, 0.15); d = r.uniform(0.5, 1.2)
                 for sgn in (-1, 1):
                     inner = yc + sgn * g / 2; outer = sgn * span
                     boxes.append(dict(role="obstacle", kind="counter", center=[xo, (inner + outer) / 2, h / 2],
                                       half=[d / 2, abs(outer - inner) / 2, h / 2], yaw=yaw))
                 p = dict(top=h, gap=g, offset=yc, depth=d)
-            else:                             # crawl tunnel: COS crawl bottom p5..p95 0.75..1.02 (FLAGGED: no hand/knee support)
-                c = r.uniform(0.75, 1.02); ln = r.uniform(0.6, 1.2)
+            else:                             # crawl tunnel: COS bottom 0.75..1.02, Neon 0.65..0.85 x 0.8..1.4 m (FLAGGED: no hand/knee support)
+                c = r.uniform(0.65, 1.02); ln = r.uniform(0.6, 1.4)
                 boxes.append(dict(role="obstacle", kind="ceiling", center=[xo, 0., (c + ZCAP) / 2],
                                   half=[ln / 2, span, (ZCAP - c) / 2], yaw=yaw)); p = dict(bottom=c, length=ln)
             out.append(dict(name=f"proc-{arch}-{i:02d}", archetype=arch, flagged=arch == "crawl_tunnel", params=p,
