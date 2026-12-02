@@ -1,0 +1,2942 @@
+From 220139a5b0165b351021ecc9cf72f3f1b3eea05a Mon Sep 17 00:00:00 2001
+From: cos-e5v <noreply@example.com>
+Date: Wed, 2 Dec 2026 18:16:45 +0400
+Subject: [PATCH 1/3] Apply rss-e5 patch (E5 closed loop, unified robot), minus
+ tools/cos_obstacle_eval.py (E11 hunk does not apply; not used by the loop)
+
+---
+ e5/e5_debug.sbatch                |  16 +
+ e5/e5_explore.sbatch              |  16 +
+ e5/e5_full.sbatch                 |  27 ++
+ e5/e5_gpu.sbatch                  |  22 +
+ e5/e5_run.sh                      |  30 ++
+ e5/e5_run_server.sh               |  22 +
+ e5/e5_server_env.sh               |  13 +
+ e5/e5_smoke.sbatch                |  21 +
+ e5/e5_w2_valtable.sh              |   8 +
+ e5/e5_w8_chain.sh                 |  28 ++
+ e5/e5_w8_compare.sh               |  27 ++
+ e5/e5_w9.sh                       |  19 +
+ e5/e5_wave2a.sbatch               |  21 +
+ src/blinkmimic/g1/g1_constants.py |   3 +
+ src/blinkmimic/g1/unified.py      |  96 +++++
+ tools/e5_closed_loop.py           | 690 ++++++++++++++++++++++++++++++
+ tools/e5_compare.py               | 105 +++++
+ tools/e5_debug.py                 | 167 ++++++++
+ tools/e5_failcause.py             | 103 +++++
+ tools/e5_family.py                |  35 ++
+ tools/e5_merge.py                 |  32 ++
+ tools/e5_rows.py                  |  15 +
+ tools/e5_score.py                 |  83 ++++
+ tools/e5_sets.py                  |  72 ++++
+ tools/e5_val_scenes.py            |  48 +++
+ tools/e5_w9_analyze.py            |  92 ++++
+ 26 files changed, 1811 insertions(+)
+ create mode 100644 e5/e5_debug.sbatch
+ create mode 100644 e5/e5_explore.sbatch
+ create mode 100644 e5/e5_full.sbatch
+ create mode 100644 e5/e5_gpu.sbatch
+ create mode 100755 e5/e5_run.sh
+ create mode 100644 e5/e5_run_server.sh
+ create mode 100644 e5/e5_server_env.sh
+ create mode 100644 e5/e5_smoke.sbatch
+ create mode 100644 e5/e5_w2_valtable.sh
+ create mode 100644 e5/e5_w8_chain.sh
+ create mode 100644 e5/e5_w8_compare.sh
+ create mode 100644 e5/e5_w9.sh
+ create mode 100644 e5/e5_wave2a.sbatch
+ create mode 100644 src/blinkmimic/g1/unified.py
+ create mode 100644 tools/e5_closed_loop.py
+ create mode 100644 tools/e5_compare.py
+ create mode 100644 tools/e5_debug.py
+ create mode 100644 tools/e5_failcause.py
+ create mode 100644 tools/e5_family.py
+ create mode 100644 tools/e5_merge.py
+ create mode 100644 tools/e5_rows.py
+ create mode 100644 tools/e5_score.py
+ create mode 100644 tools/e5_sets.py
+ create mode 100644 tools/e5_val_scenes.py
+ create mode 100644 tools/e5_w9_analyze.py
+
+diff --git a/e5/e5_debug.sbatch b/e5/e5_debug.sbatch
+new file mode 100644
+index 0000000..cbede1e
+--- /dev/null
++++ b/e5/e5_debug.sbatch
+@@ -0,0 +1,16 @@
++#!/bin/bash
++#SBATCH --job-name=e5_debug
++#SBATCH --output=/l/users/artem.voronov/rss_exp/logs/%x_%j.out
++#SBATCH --partition=ws-ia
++#SBATCH --cpus-per-task=12
++#SBATCH --mem=54000M
++#SBATCH --gres=gpu:1
++#SBATCH --time=0:30:00
++export PATH=/usr/local/bin:/usr/bin:/bin
++K=/l/users/konstantin.smirnov; E5=/l/users/artem.voronov/rss_exp/e5
++cd $HOME/blinkmimic_e5; export PYTHONPATH=$HOME/blinkmimic_e5/src
++for P in c2/planner_cos_v1 v1; do
++  case $P in v1) PP=$K/runs/wbp/planner_v1/train/planner.pt;; *) PP=$K/cos/$P/train/planner.pt;; esac
++  echo "== planner $P"
++  $HOME/micromamba/envs/bm/bin/python -u tools/e5_debug.py --scenes ${SC:-$E5/val20.jsonl} --planner $PP 2>&1 | grep -v "Warning\|warn" | tail -n 40
++done
+diff --git a/e5/e5_explore.sbatch b/e5/e5_explore.sbatch
+new file mode 100644
+index 0000000..f92e6fe
+--- /dev/null
++++ b/e5/e5_explore.sbatch
+@@ -0,0 +1,16 @@
++#!/bin/bash
++# E5 exploratory runs (registered in LOG.md before they ran). RUNS = list of NAME:MODE:PLANNER:RTC:DT:SPEED:SEED:SCENES[:extra]
++#SBATCH --job-name=e5_explore
++#SBATCH --output=/l/users/artem.voronov/rss_exp/logs/%x_%j.out
++#SBATCH --partition=ws-ia
++#SBATCH --cpus-per-task=12
++#SBATCH --mem=54000M
++#SBATCH --gres=gpu:1
++#SBATCH --time=8:00:00
++export PATH=/usr/local/bin:/usr/bin:/bin
++R=$HOME/blinkmimic_e5/e5/e5_run.sh
++for spec in $RUNS; do
++  IFS=: read -r NAME MODE PL RTC DT SPD SEED SC EXTRA <<< "$spec"
++  bash $R $NAME $MODE $PL $RTC $DT $SPD $SEED $SC ${EXTRA//,/ }
++done
++echo "== e5_explore done $(date -Is)"
+diff --git a/e5/e5_full.sbatch b/e5/e5_full.sbatch
+new file mode 100644
+index 0000000..4961b10
+--- /dev/null
++++ b/e5/e5_full.sbatch
+@@ -0,0 +1,27 @@
++#!/bin/bash
++# E5 full runs on the COS test-200 (order = priority). RUNS selects a subset (names below).
++#SBATCH --job-name=e5_full
++#SBATCH --output=/l/users/artem.voronov/rss_exp/logs/%x_%j.out
++#SBATCH --partition=ws-ia
++#SBATCH --cpus-per-task=12
++#SBATCH --mem=54000M
++#SBATCH --gres=gpu:1
++#SBATCH --time=12:00:00
++export PATH=/usr/local/bin:/usr/bin:/bin
++R=$HOME/blinkmimic_e5/e5/e5_run.sh
++nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
++ALL="main_v0.15 main_v0.30 oracle hard_v0.15 hard_v0.30 v1_v0.15 v1_v0.30 main_dt1_v0.15 main_dt1_v0.30 hard_dt1_v0.15 hard_dt1_v0.30 main_s1_v0.15 main_s1_v0.30 main_s2_v0.15 main_s2_v0.30"
++for r in ${RUNS:-$ALL}; do
++  sp=${r##*_v}
++  case $r in
++    oracle)        bash $R test_oracle oracle none 0 0.5 0.30 0 test;;
++    main_v*)       bash $R test_c2_rtc_dt0.5_v${sp}_s0 planner c2 1 0.5 $sp 0 test;;
++    hard_v*)       bash $R test_c2_hard_dt0.5_v${sp}_s0 planner c2 0 0.5 $sp 0 test;;
++    v1_v*)         bash $R test_v1_rtc_dt0.5_v${sp}_s0 planner v1 1 0.5 $sp 0 test;;
++    main_dt1_v*)   bash $R test_c2_rtc_dt1.0_v${sp}_s0 planner c2 1 1.0 $sp 0 test;;
++    hard_dt1_v*)   bash $R test_c2_hard_dt1.0_v${sp}_s0 planner c2 0 1.0 $sp 0 test;;
++    main_s1_v*)    bash $R test_c2_rtc_dt0.5_v${sp}_s1 planner c2 1 0.5 $sp 1 test;;
++    main_s2_v*)    bash $R test_c2_rtc_dt0.5_v${sp}_s2 planner c2 1 0.5 $sp 2 test;;
++  esac
++done
++echo "== e5_full done $(date -Is)"
+diff --git a/e5/e5_gpu.sbatch b/e5/e5_gpu.sbatch
+new file mode 100644
+index 0000000..fa993ad
+--- /dev/null
++++ b/e5/e5_gpu.sbatch
+@@ -0,0 +1,22 @@
++#!/bin/bash
++# E5 runs on the shared `gpu` partition (short jobs). RUNS = NAME:MODE:PLANNER:RTC:DT:SPEED:SEED:SCENES[:extra,args]
++#SBATCH --job-name=e5_gpu
++#SBATCH --output=/l/users/artem.voronov/rss_exp/logs/%x_%j.out
++#SBATCH --partition=gpu
++#SBATCH --cpus-per-task=8
++#SBATCH --mem=40000M
++#SBATCH --gres=gpu:1
++#SBATCH --time=2:00:00
++export PATH=/usr/local/bin:/usr/bin:/bin
++export PARTS=${PARTS:-2}
++R=$HOME/blinkmimic_e5/e5/e5_run.sh; M=/l/users/artem.voronov/rss_exp/logs/e5_gpu_${SLURM_JOB_ID}.mem
++nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv,noheader
++nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -l 2 > $M 2>/dev/null &
++MP=$!
++for spec in $RUNS; do
++  IFS=: read -r NAME MODE PL RTC DT SPD SEED SC EXTRA <<< "$spec"
++  bash $R $NAME $MODE $PL $RTC $DT $SPD $SEED $SC ${EXTRA//,/ }
++  echo "   peak GPU memory so far (MiB): $(sort -n $M | tail -1)"
++done
++kill $MP 2>/dev/null
++echo "== e5_gpu done $(date -Is); peak GPU memory (MiB, whole card): $(sort -n $M | tail -1)"
+diff --git a/e5/e5_run.sh b/e5/e5_run.sh
+new file mode 100755
+index 0000000..b3f0112
+--- /dev/null
++++ b/e5/e5_run.sh
+@@ -0,0 +1,30 @@
++#!/bin/bash
++# E5 driver. usage: e5_run.sh NAME MODE(planner|oracle) PLANNER(c2|v1) RTC(0|1) DT SPEED SEED SCENES(test|val20) [extra args]
++# outputs: $E5/<NAME>/{per_scene.json,summary.json,rollouts.npz,replans.npz,per_scene_scored.json,table.json}
++set -uo pipefail
++NAME=$1; MODE=$2; PL=$3; RTC=$4; DT=$5; SPD=$6; SEED=$7; SC=$8; shift 8
++K=/l/users/konstantin.smirnov; E5=/l/users/artem.voronov/rss_exp/e5; O=$E5/$NAME; mkdir -p $O $E5/tmp
++case $PL in c2) PP=$K/cos/c2/planner_cos_v1/train/planner.pt;; v1) PP=$K/runs/wbp/planner_v1/train/planner.pt;; e1_*) PP=/l/users/artem.voronov/rss_exp/e1/train/${PL#e1_}/train/planner.pt;; *) PP=none;; esac
++case $SC in test) S=$K/cos/splits_v2/test200.jsonl;; *) S=$E5/$SC.jsonl;; esac
++CK=$K/cos/tracker/runs/b2_sall_AR7k/ckpt_007000.pt
++PY=$HOME/micromamba/envs/bm/bin/python
++export BM_MOTION_GLOB="*.npz" BM_ANCHOR_OBS=1 PYTHONPATH=$HOME/blinkmimic_e5/src TMPDIR=$E5/tmp PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
++PARTS=${PARTS:-1}   # >1: run the scene list in PARTS slices (less GPU memory) and merge (tools/e5_merge.py)
++cd $HOME/blinkmimic_e5
++echo "== $NAME mode=$MODE planner=$PL rtc=$RTC dt=$DT speed=$SPD seed=$SEED scenes=$SC $* $(date -Is)"
++if [ ! -s $O/per_scene.json ] && [ "$PARTS" -le 1 ]; then
++  $PY -u tools/e5_closed_loop.py $CK --scenes $S --out $O --mode $MODE --planner $PP --rtc $RTC --dt $DT --speed $SPD \
++      --seed $SEED "$@" 2>&1 | grep -v "^Module\|^Warp\|took\|nefc overflow" | tail -n 12
++elif [ ! -s $O/per_scene.json ]; then
++  N=$(grep -c . $S); STEP=$(( (N + PARTS - 1) / PARTS )); LIST=""
++  for k in $(seq 0 $((PARTS - 1))); do
++    $PY -u tools/e5_closed_loop.py $CK --scenes $S --out $O/p$k --mode $MODE --planner $PP --rtc $RTC --dt $DT --speed $SPD \
++        --seed $SEED --offset $((k * STEP)) --limit $STEP "$@" 2>&1 | grep -v "^Module\|^Warp\|took\|nefc overflow" | tail -n 3
++    LIST="$LIST $O/p$k"
++  done
++  [ -s $O/p$((PARTS - 1))/per_scene.json ] && $PY tools/e5_merge.py --out $O $LIST | tail -n 1
++fi
++if [ -s $O/per_scene.json ] && [ ! -s $O/table.json ]; then
++  $PY -u tools/e5_score.py --run $O --scenes $S 2>&1 | grep -v "^Module\|^Warp\|took" | tail -n 14
++fi
++echo "== done $NAME $(date -Is)"
+diff --git a/e5/e5_run_server.sh b/e5/e5_run_server.sh
+new file mode 100644
+index 0000000..e9f6a72
+--- /dev/null
++++ b/e5/e5_run_server.sh
+@@ -0,0 +1,22 @@
++#!/bin/bash
++# E5 W8 driver on the lab server. usage: e5_run_server.sh NAME MODE PLANNER RTC DT SPEED SEED SCENES [extra args]
++# env: TRK = tracker checkpoint (default: b2_sall_AR7k), PARTS (default 1). Outputs $E5S/out/<NAME>/.
++set -uo pipefail
++source /mnt/ssd/DataSpace/Voronov/ArtemVoronov/rss_exp/e5/e5_server_env.sh
++NAME=$1; MODE=$2; PL=$3; RTC=$4; DT=$5; SPD=$6; SEED=$7; SC=$8; shift 8
++O=$E5S/out/$NAME; mkdir -p $O; PP=$E5S/planners/$PL.pt; S=$E5S/cos/$SC.jsonl
++CK=${TRK:-$E5S/tracker/b2_sall_AR7k/ckpt_007000.pt}; PARTS=${PARTS:-1}
++COMMON="--train_xml $E5S/assets/g1_training_server.xml --cat_root $E5S/cat"
++cd $E5S/blinkmimic
++echo "== $NAME mode=$MODE planner=$PL rtc=$RTC dt=$DT speed=$SPD seed=$SEED scenes=$SC tracker=$CK unified=$BM_UNIFIED $* $(date -Is) gpu1_free=$(gpu1_free_mib)"
++run() { nice -n 10 taskset -c ${CORES:-28-35} $PY -u tools/e5_closed_loop.py $CK --scenes $S --mode $MODE --planner $PP --rtc $RTC --dt $DT \
++          --speed $SPD --seed $SEED $COMMON "$@" 2>&1 | grep -v "^Module\|^Warp\|took\|nefc overflow\|Warning" | tail -n 4; }
++if [ ! -s $O/per_scene.json ]; then
++  if [ "$PARTS" -le 1 ]; then run --out $O "$@"
++  else N=$(grep -c . $S); STEP=$(( (N + PARTS - 1) / PARTS )); LIST=""
++    for k in $(seq 0 $((PARTS - 1))); do run --out $O/p$k --offset $((k * STEP)) --limit $STEP "$@"; LIST="$LIST $O/p$k"; done
++    [ -s $O/p$((PARTS - 1))/per_scene.json ] && $PY tools/e5_merge.py --out $O $LIST | tail -n 1
++  fi
++fi
++[ -s $O/per_scene.json ] && [ ! -s $O/table.json ] && nice -n 10 $PY tools/e5_score.py --run $O --scenes $S $COMMON 2>&1 | grep "^all" | cut -c1-260
++echo "== done $NAME $(date -Is)"
+diff --git a/e5/e5_server_env.sh b/e5/e5_server_env.sh
+new file mode 100644
+index 0000000..d4496ff
+--- /dev/null
++++ b/e5/e5_server_env.sh
+@@ -0,0 +1,13 @@
++# E5 W8 on the lab server (source me). Everything under the E5 directory; GPU 1 only; nice; <= 8 CPU.
++export E5S=/mnt/ssd/DataSpace/Voronov/ArtemVoronov/rss_exp/e5
++export CUDA_VISIBLE_DEVICES=1
++export OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8
++export TMPDIR=$E5S/tmp XDG_CACHE_HOME=$E5S/cache PIP_CACHE_DIR=$E5S/cache/pip WARP_CACHE_PATH=$E5S/cache/warp \
++       CUDA_CACHE_PATH=$E5S/cache/nv TORCHINDUCTOR_CACHE_DIR=$E5S/cache/inductor TRITON_CACHE_DIR=$E5S/cache/triton \
++       MPLCONFIGDIR=$E5S/cache/mpl PYTHONDONTWRITEBYTECODE=1
++export PY=$E5S/env/bin/python
++export BM_MOTION_GLOB="*.npz" BM_ANCHOR_OBS=1 BM_ROOT_POS_STD=0.1
++export BM_UNIFIED=1 BM_UNIFIED_XML=$E5S/assets/g1_training_server.xml BM_UNIFIED_PROXY=$E5S/assets/proposal.json
++export PYTHONPATH=$E5S/blinkmimic/src
++mkdir -p $TMPDIR $XDG_CACHE_HOME $WARP_CACHE_PATH $CUDA_CACHE_PATH
++gpu1_free_mib() { nvidia-smi --query-gpu=index,memory.free --format=csv,noheader,nounits | awk -F', ' '$1==1{print $2}'; }
+diff --git a/e5/e5_smoke.sbatch b/e5/e5_smoke.sbatch
+new file mode 100644
+index 0000000..8a09cca
+--- /dev/null
++++ b/e5/e5_smoke.sbatch
+@@ -0,0 +1,21 @@
++#!/bin/bash
++#SBATCH --job-name=e5_smoke
++#SBATCH --output=/l/users/artem.voronov/rss_exp/logs/%x_%j.out
++#SBATCH --partition=ws-ia
++#SBATCH --cpus-per-task=12
++#SBATCH --mem=54000M
++#SBATCH --gres=gpu:1
++#SBATCH --time=2:00:00
++export PATH=/usr/local/bin:/usr/bin:/bin
++R=$HOME/blinkmimic_e5/e5/e5_run.sh; E5=/l/users/artem.voronov/rss_exp/e5
++nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
++[ -s $E5/val20.jsonl ] || $HOME/micromamba/envs/bm/bin/python $HOME/blinkmimic_e5/tools/e5_val_scenes.py \
++   --manifest /l/users/konstantin.smirnov/cos/scenes_v2/manifest.json --out $E5/val20.jsonl
++for arm in ${ARMS:-oracle c2rtc c2hard v1rtc}; do
++  case $arm in
++    oracle) bash $R smoke_oracle oracle none 0 0.5 0.30 0 val20;;
++    c2rtc)  bash $R smoke_c2_rtc_dt0.5_v0.30 planner c2 1 0.5 0.30 0 val20;;
++    c2hard) bash $R smoke_c2_hard_dt0.5_v0.30 planner c2 0 0.5 0.30 0 val20;;
++    v1rtc)  bash $R smoke_v1_rtc_dt0.5_v0.30 planner v1 1 0.5 0.30 0 val20;;
++  esac
++done
+diff --git a/e5/e5_w2_valtable.sh b/e5/e5_w2_valtable.sh
+new file mode 100644
+index 0000000..aa02ca8
+--- /dev/null
++++ b/e5/e5_w2_valtable.sh
+@@ -0,0 +1,8 @@
++#!/bin/bash
++# W2: val-R grid table (mean over 2 speeds x 2 seeds) via e5_rows.py
++cd $HOME/blinkmimic_e5; A=()
++for cfg in dt0.5_W15 dt0.5_W10 dt0.5_W5 dt1.0_W10 dt1.0_W5 dt0.5_hard dt1.0_hard; do
++  L=""; for s in 0 1; do for v in 0.15 0.30; do L="$L,val_w2_c2_${cfg}_v${v}_s${s}"; done; done
++  A+=("$cfg=${L#,}")
++done
++$HOME/micromamba/envs/bm/bin/python tools/e5_rows.py "${A[@]}"
+diff --git a/e5/e5_w8_chain.sh b/e5/e5_w8_chain.sh
+new file mode 100644
+index 0000000..d1a1072
+--- /dev/null
++++ b/e5/e5_w8_chain.sh
+@@ -0,0 +1,28 @@
++#!/bin/bash
++# E5 W8 chain on the lab server: per tracker seed -> train SALL-AR (unified robot) -> held-out metrics -> oracle route ->
++# W4 loop (test-200, test-B; sampling seed 6; both speeds). Then W6 (E1 checkpoints) with tracker seed 0. Seeds sequential.
++source /mnt/ssd/DataSpace/Voronov/ArtemVoronov/rss_exp/e5/e5_server_env.sh
++R=$E5S/e5_run_server.sh; W4="--guide geodesic --geo_inflate 0.25 --score_batch 8000"
++for s in 0 1 2; do
++  RUN=$E5S/tracker/unified_s$s; mkdir -p $RUN; env | grep '^BM_' > $RUN/bm_env.txt
++  if [ ! -f $RUN/ckpt_007000.pt ]; then
++    while [ $(gpu1_free_mib) -lt 12000 ]; do echo "waiting for GPU1 memory ($(gpu1_free_mib) MiB free)"; sleep 120; done
++    echo "== train seed $s start $(date -Is) gpu1_free=$(gpu1_free_mib)"
++    (cd $E5S/blinkmimic && PYTHON=$PY nice -n 10 taskset -c 28-35 bash scripts/train.sh $RUN --motion_dir $E5S/work/motions_v1/train \
++        --seed $s --iterations 7000 --ckpt_every 500 2>&1 | grep -v '^\s*$' | tail -n 3)
++    echo "== train seed $s end $(date -Is)"
++  fi
++  [ -f $RUN/ckpt_007000.pt ] || { echo "seed $s: no checkpoint, stop"; exit 1; }
++  [ -s $RUN/metrics_test.json ] || (cd $E5S/blinkmimic && nice -n 10 taskset -c 28-35 $PY -u tools/eval_metrics.py $RUN/ckpt_007000.pt \
++      --motion_dir $E5S/work/motions_v1/test --out $RUN/metrics_test 2>&1 | grep -v "^Module\|^Warp\|took" | tail -n 3)
++  export TRK=$RUN/ckpt_007000.pt
++  bash $R w8_oracle_t$s oracle none 0 0.5 0.30 0 test200
++  for set in test200 testB; do for v in 0.15 0.30; do
++    PARTS=1 bash $R w8_${set}_w4_t${s}_v${v}_s6 planner c2 1 1.0 $v 6 $set $W4
++  done; done
++done
++export TRK=$E5S/tracker/unified_s0/ckpt_007000.pt
++for set in test200 testB; do for ck in e1_cos_s1 e1_ws_s0 e1_ws_s1 e1_nocf_s0 e1_nocf_s1; do for v in 0.15 0.30; do
++  bash $R w8_${set}_w6_${ck}_t0_v${v}_s6 planner $ck 1 1.0 $v 6 $set $W4
++done; done; done
++echo "== W8 chain done $(date -Is)"
+diff --git a/e5/e5_w8_compare.sh b/e5/e5_w8_compare.sh
+new file mode 100644
+index 0000000..c5a6a0e
+--- /dev/null
++++ b/e5/e5_w8_compare.sh
+@@ -0,0 +1,27 @@
++#!/bin/bash
++# W8 comparisons on the lab server (after e5_w8_chain.sh).
++source /mnt/ssd/DataSpace/Voronov/ArtemVoronov/rss_exp/e5/e5_server_env.sh
++O=$E5S/out; cd $E5S/blinkmimic; C="$PY tools/e5_compare.py --c4 $E5S/c4"
++L(){ local p=$1; shift; local r=""; for x in "$@"; do r="$r,$O/${p//@/$x}"; done; echo ${r#,}; }
++W4_200=$(L "w8_test200_w4_t@_s6" 0_v0.15 0_v0.30 1_v0.15 1_v0.30 2_v0.15 2_v0.30)
++W4_B=$(L "w8_testB_w4_t@_s6" 0_v0.15 0_v0.30 1_v0.15 1_v0.30 2_v0.15 2_v0.30)
++ORA=$(L "w8_oracle_t@" 0 1 2)
++$C --ref w4 --arm w4=$W4_200 --arm oracle=$ORA --out $O/compare_w8_test3.json > /dev/null 2>&1
++for set in test200 testB; do
++  COS=$O/w8_${set}_w4_t0_v0.15_s6,$O/w8_${set}_w4_t0_v0.30_s6,$(L "w8_${set}_w6_e1_cos_s1_t0_v@_s6" 0.15 0.30)
++  WS=$(L "w8_${set}_w6_e1_ws_s@_s6" 0_t0_v0.15 0_t0_v0.30 1_t0_v0.15 1_t0_v0.30)
++  NOCF=$(L "w8_${set}_w6_e1_nocf_s@_s6" 0_t0_v0.15 0_t0_v0.30 1_t0_v0.15 1_t0_v0.30)
++  $C --ref cos --arm cos=$COS --arm ws=$WS --arm nocf=$NOCF --out $O/compare_w8_w6_$set.json > /dev/null 2>&1
++done
++$C --ref w4 --arm w4=$W4_B --out $O/compare_w8_testB.json > /dev/null 2>&1
++for f in compare_w8_test3 compare_w8_testB compare_w8_w6_test200 compare_w8_w6_testB; do
++  $PY -c "
++import json; d=json.load(open('$O/$f.json')); print('$f n', d['n'])
++for k,v in d['arms'].items(): print('  %-13s clean %.3f contact %.3f hand %.3f failed %.3f goal %s by_speed %s'%(k,v['clean_c4'],v['contact'],v['hand_contact'],v['failed'],v.get('goal_c4'),v['by_speed']))
++for k,v in d['paired'].items(): print('  %-24s %+.1f %s'%(k,v['clean_pp'],v['ci95_pp']), ' | '.join('%s %+.1f %s'%(s,v[s]['clean_pp'],v[s]['ci95_pp']) for s in v if s.startswith('speed')), ('contact %+.1f %s'%(v['contact_pp'],v['contact_ci95_pp']) if 'contact_pp' in v else ''))
++if 'w6' in '$f': print('  fam', {f:{a:r.get(a) for a in ('n','cos','ws','nocf')} for f,r in d['by_family_clean'].items()})
++if 'test3' in '$f': print('  fam', {f:(r['n'],r['w4'],r.get('C4_plan_off')) for f,r in d['by_family_clean'].items()})
++"
++done
++for s in 0 1 2; do $PY -c "
++import json; m=list(json.load(open('$E5S/tracker/unified_s$s/metrics_test.json')).values())[0]; print('seed $s', {k:round(m[k],3) for k in ('norm_return','n_failed','median_global_body_pos_cm','body_pos_cm','joint_deg','median_root_pos_cm')})" 2>&1 | tail -1; done
+diff --git a/e5/e5_w9.sh b/e5/e5_w9.sh
+new file mode 100644
+index 0000000..79bfe9b
+--- /dev/null
++++ b/e5/e5_w9.sh
+@@ -0,0 +1,19 @@
++#!/bin/bash
++# E5 W9: confirmatory closed-loop H1 in the unified robot. Two workers (4 cores each) over one run list; usage: e5_w9.sh
++source /mnt/ssd/DataSpace/Voronov/ArtemVoronov/rss_exp/e5/e5_server_env.sh
++R=$E5S/e5_run_server.sh; W4="--guide geodesic --geo_inflate 0.25 --score_batch 8000"; L=$E5S/logs/w9_runs.txt; : > $L
++for set in test200 testB; do for t in 0 1 2; do for ss in 7 8; do for v in 0.15 0.30; do
++  for pl in c2 e1_cos_s1 e1_ws_s0 e1_ws_s1 e1_nocf_s0 e1_nocf_s1 v1; do echo "$set $t $ss $v $pl" >> $L; done
++done; done; done; done
++worker() {  # $1 = worker id (0/1), $2 = cores
++  local i=0
++  while read -r set t ss v pl; do
++    i=$((i + 1)); [ $(( i % 2 )) -eq $1 ] || continue
++    while [ $(gpu1_free_mib) -lt 6000 ]; do sleep 60; done
++    TRK=$E5S/tracker/unified_s$t/ckpt_007000.pt CORES=$2 OMP_NUM_THREADS=4 bash $R w9_${set}_${pl}_t${t}_v${v}_s${ss} planner $pl 1 1.0 $v $ss $set $W4
++  done < $L
++}
++worker 0 28-31 > $E5S/logs/w9_worker0.log 2>&1 &
++worker 1 32-35 > $E5S/logs/w9_worker1.log 2>&1 &
++wait
++echo "== W9 done $(date -Is)"
+diff --git a/e5/e5_wave2a.sbatch b/e5/e5_wave2a.sbatch
+new file mode 100644
+index 0000000..5cab154
+--- /dev/null
++++ b/e5/e5_wave2a.sbatch
+@@ -0,0 +1,21 @@
++#!/bin/bash
++# E5 wave 2, job A: scene sets (val-R, test-B), W3 failure causes on the X5 runs, then RUNS (W1 test-200 replication).
++#SBATCH --job-name=e5_w2a
++#SBATCH --output=/l/users/artem.voronov/rss_exp/logs/%x_%j.out
++#SBATCH --partition=ws-ia
++#SBATCH --cpus-per-task=12
++#SBATCH --mem=54000M
++#SBATCH --gres=gpu:1
++#SBATCH --time=6:00:00
++export PATH=/usr/local/bin:/usr/bin:/bin
++E5=/l/users/artem.voronov/rss_exp/e5; PY=$HOME/micromamba/envs/bm/bin/python; cd $HOME/blinkmimic_e5
++export PYTHONPATH=$HOME/blinkmimic_e5/src
++[ -s $E5/testB.jsonl ] || $PY tools/e5_sets.py --cos /l/users/konstantin.smirnov/cos --out $E5
++X=$E5/test_x5_c2_rtc_geo_dt1.0
++$PY tools/e5_failcause.py --scenes /l/users/konstantin.smirnov/cos/splits_v2/test200.jsonl --families high_step,detour \
++  --runs ${X}_v0.15,${X}_v0.30,${X}_v0.15_s1,${X}_v0.30_s1,${X}_v0.15_s2,${X}_v0.30_s2,$E5/test_oracle --out $E5/w3_failcause_x5.json 2>&1 | grep -v Warn | tail -n 40
++for spec in $RUNS; do
++  IFS=: read -r NAME MODE PL RTC DT SPD SEED SC EXTRA <<< "$spec"
++  bash $HOME/blinkmimic_e5/e5/e5_run.sh $NAME $MODE $PL $RTC $DT $SPD $SEED $SC ${EXTRA//,/ }
++done
++echo "== e5_w2a done $(date -Is)"
+diff --git a/src/blinkmimic/g1/g1_constants.py b/src/blinkmimic/g1/g1_constants.py
+index 913eee0..935035e 100644
+--- a/src/blinkmimic/g1/g1_constants.py
++++ b/src/blinkmimic/g1/g1_constants.py
+@@ -113,6 +113,9 @@ def get_spec() -> mujoco.MjSpec:
+     for geom in spec.geoms:
+         if geom.contype or geom.conaffinity:
+             geom.contype, geom.conaffinity = 0, 1
++    from blinkmimic.g1 import unified  # E5 W8: unified robot (BM_UNIFIED=1)
++    if unified.enabled():
++        spec = unified.apply(spec)
+     return spec
+ 
+ 
+diff --git a/src/blinkmimic/g1/unified.py b/src/blinkmimic/g1/unified.py
+new file mode 100644
+index 0000000..90bf2ae
+--- /dev/null
++++ b/src/blinkmimic/g1/unified.py
+@@ -0,0 +1,96 @@
++"""E5 W8 (rss2027_experiments/e5/LOG.md): the unified G1 for BlinkMimic.
++
++Kinematics and floor-contact geometry of BlinkMimic's G1 MJCF, inertials of our 34.4 kg training model, and obstacle contact
++only through the approved 35-primitive collision proxy (the contact definition of the PPO harness):
++  * every shared body gets the 34.4 kg model's inertial (compiled values, principal frame); the fixed Dex3 finger bodies are added
++    with their inertials; BlinkMimic-only fixed bodies (head, sensors, rubber hands, ...) become massless;
++  * floor contact: only the foot spheres of the ankle-roll links (conaffinity bit 0); every other BlinkMimic collision geom off;
++  * obstacle contact: the 35 proxy primitives (boxes / capsules / spheres from the proposal JSON) on their bodies, conaffinity
++    bit 1 only; scene boxes must use contype = OBSTACLE_BIT, conaffinity = 0 (tools/e5_closed_loop.py does this).
++Enabled by BM_UNIFIED=1 with BM_UNIFIED_XML (the 34.4 kg MJCF, exported from cat_mjlab.model.assemble_training_xml) and
++BM_UNIFIED_PROXY (cat_mjlab docs/assets/collision-proxy-proposal-20260916/proposal.json). Read at spec construction.
++"""
++
++from __future__ import annotations
++
++import json
++import os
++
++import mujoco
++import numpy as np
++
++FLOOR_BIT, OBSTACLE_BIT = 1, 2
++
++
++def enabled() -> bool:
++    return os.environ.get("BM_UNIFIED", "0") == "1"
++
++
++def _body_geoms(body):
++    if hasattr(body, "geoms"):
++        yield from list(body.geoms)
++        return
++    g = body.first_geom()
++    while g is not None:
++        yield g
++        g = body.next_geom(g)
++
++
++def apply(spec: mujoco.MjSpec) -> mujoco.MjSpec:
++    tm = mujoco.MjModel.from_xml_string(open(os.environ["BM_UNIFIED_XML"]).read())
++    tname = {tm.body(i).name: i for i in range(tm.nbody)}
++    sb = {b.name: b for b in spec.bodies}
++    # inertials
++    for name, b in sb.items():
++        if name in ("world", ""):
++            continue
++        b.explicitinertial = True
++        if name in tname:
++            i = tname[name]
++            b.mass = float(tm.body_mass[i]); b.ipos = tm.body_ipos[i].tolist(); b.iquat = tm.body_iquat[i].tolist()
++            b.inertia = tm.body_inertia[i].tolist()
++        else:
++            b.mass = 1e-6; b.inertia = [1e-9, 1e-9, 1e-9]
++    for name, i in tname.items():
++        if name in sb or name in ("world", "debug_axis") or tm.body_jntnum[i] > 0:
++            continue
++        parent = tm.body(int(tm.body_parentid[i])).name
++        if parent in sb:
++            nb = sb[parent].add_body(name=name, pos=tm.body_pos[i].tolist(), quat=tm.body_quat[i].tolist())
++            nb.explicitinertial = True
++            nb.mass = float(tm.body_mass[i]); nb.ipos = tm.body_ipos[i].tolist(); nb.iquat = tm.body_iquat[i].tolist()
++            nb.inertia = tm.body_inertia[i].tolist()
++            sb[name] = nb
++    # collision: foot spheres touch the floor only; nothing else of BlinkMimic's geometry collides
++    n_feet = 0
++    for name, b in sb.items():
++        if name in ("world", ""):
++            continue
++        for g in _body_geoms(b):
++            if not (g.contype or g.conaffinity):
++                continue
++            if g.type == mujoco.mjtGeom.mjGEOM_SPHERE and name.endswith("ankle_roll_link"):
++                g.contype, g.conaffinity = 0, FLOOR_BIT; n_feet += 1
++            else:
++                g.contype, g.conaffinity = 0, 0
++    assert n_feet >= 2, f"expected foot spheres on the ankle-roll links, found {n_feet}"
++    # obstacle collision: the 35 proxy primitives
++    shapes = json.load(open(os.environ["BM_UNIFIED_PROXY"]))["shapes"]
++    for s in shapes:
++        b = sb[s["body_name"]]
++        g = b.add_geom()
++        g.name = f"proxy_{s['id']}"
++        g.contype, g.conaffinity, g.group = 0, OBSTACLE_BIT, 3
++        g.rgba = [0.9, 0.3, 0.3, 0.3]
++        if s["kind"] == "box":
++            g.type = mujoco.mjtGeom.mjGEOM_BOX
++            g.pos = list(s["center"]); g.quat = list(np.asarray(s["quat"]) / np.linalg.norm(s["quat"])); g.size = list(s["half_size"])
++        elif s["kind"] == "capsule":
++            g.type = mujoco.mjtGeom.mjGEOM_CAPSULE
++            g.fromto = list(s["endpoints"][0]) + list(s["endpoints"][1]); g.size = [float(s["radius"]), 0.0, 0.0]
++        elif s["kind"] == "sphere":
++            g.type = mujoco.mjtGeom.mjGEOM_SPHERE
++            g.pos = list(s["center"]); g.size = [float(s["radius"]), 0.0, 0.0]
++        else:
++            raise ValueError(s["kind"])
++    return spec
+diff --git a/tools/e5_closed_loop.py b/tools/e5_closed_loop.py
+new file mode 100644
+index 0000000..ef328d3
+--- /dev/null
++++ b/tools/e5_closed_loop.py
+@@ -0,0 +1,690 @@
++"""E5 (rss2027_experiments/e5/LOG.md): closed loop COS planner -> BlinkMimic tracker in the COS test scenes, no oracle route.
++
++B3's simulator (tools/cos_obstacle_eval.py): all scenes in one MuJoCo model, scene k shifted k * spacing along x, static boxes.
++World k starts at the human reference's first frame (pose + velocity) and runs for --episode_s seconds. Its tracker reference
++is a per-world buffer in a MotionLib that is rewritten online:
++  --mode planner : every --dt s the whole-body planner (cat_mjlab/planner, Konstantin's FlowPlanner) plans a 2 s chunk from the
++                   robot's measured state toward a look-ahead point on the start->goal chord (no human route), K samples,
++                   online best-of rule; the chunk is upsampled to 50 Hz (Catmull-Rom) and written into the buffer.
++                   --rtc 1: soft real-time chunking (PiGDM guidance toward the previous chunk's remaining frames, soft mask)
++                   and a continuous reference; --rtc 0: hard switch (new chunk from the robot's pose).
++  --mode oracle  : the buffer holds the human reference (own timing), then its last frame (B3 reproduction).
++Records per world: qpos per step (chord frame), goal step (C4 goal test), first contact / hand contact, tracker failure,
++physical fall; per replan: look-ahead point, chosen sample, sample clearances. Scoring: tools/e5_score.py.
++
++  PYTHONPATH=src:$CAT python tools/e5_closed_loop.py CKPT --scenes test200.jsonl --out DIR --mode planner \
++      --planner planner.pt --rtc 1 --dt 0.5 --speed 0.15 --train_xml g1_training.xml --cat_root $CAT
++"""
++
++import argparse
++import json
++import math
++import os
++import sys
++import tempfile
++import time
++import types
++
++import numpy as np
++
++parser = argparse.ArgumentParser()
++parser.add_argument("ckpt")
++parser.add_argument("--scenes", required=True)
++parser.add_argument("--out", required=True)
++parser.add_argument("--mode", choices=("planner", "oracle"), default="planner")
++parser.add_argument("--planner", default="/l/users/konstantin.smirnov/cos/c2/planner_cos_v1/train/planner.pt")
++parser.add_argument("--rtc", type=int, default=1)
++parser.add_argument("--dt", type=float, default=0.5, help="replan interval (s)")
++parser.add_argument("--speed", type=float, default=0.15, help="operator speed along the chord (m/s)")
++parser.add_argument("--horizon", type=float, default=2.0, help="look-ahead time of the local goal (s) = planner horizon")
++parser.add_argument("--samples", type=int, default=4)
++parser.add_argument("--ode_steps", type=int, default=6)
++parser.add_argument("--cfg", type=float, default=2.0, help="classifier-free guidance weight")
++parser.add_argument("--beta", type=float, default=5.0, help="RTC max guidance weight")
++parser.add_argument("--rtc_window", type=int, default=0,
++                    help="RTC pinned window in planner frames (0 = the whole overlap (2 s - dt) / 0.1; capped at the overlap)")
++parser.add_argument("--clear_cap", type=float, default=0.10)
++parser.add_argument("--side_penalty", type=float, default=0.02)
++parser.add_argument("--switch_penalty", type=float, default=0.0,
++                    help="online rule's penalty per m of disagreement with the replaced chunk over the next 1 s (C4: 0.1)")
++parser.add_argument("--no_offsets", action="store_true", help="all samples aim at the chord heading (no +-90 deg)")
++parser.add_argument("--seed", type=int, default=0)
++parser.add_argument("--episode_s", type=float, default=20.0)
++parser.add_argument("--spacing", type=float, default=30.0)
++parser.add_argument("--limit", type=int, default=0)
++parser.add_argument("--offset", type=int, default=0, help="first scene row (with --limit: a part of the set; merge with e5_merge.py)")
++parser.add_argument("--score_batch", type=int, default=60000, help="ChunkScorer frames per batch (lower = less GPU memory)")
++parser.add_argument("--train_xml", default="/l/users/artem.voronov/rss_exp/e5/g1_training.xml")
++parser.add_argument("--cat_root", default=os.path.expanduser("~/Click-and-Traverse-Mjlab"))
++parser.add_argument("--no_obstacles", action="store_true")
++parser.add_argument("--robot_mass", choices=("bm", "34kg", "training_raw"), default="bm",
++                    help="34kg: BlinkMimic's MJCF (its collision geometry) with the inertials of our 34.4 kg training model (W7)")
++parser.add_argument("--guide", choices=("chord", "geodesic"), default="chord",
++                    help="local-goal path: the start->goal chord, or a 2D geodesic around walking-blocking boxes (no human route)")
++parser.add_argument("--geo_inflate", type=float, default=0.12, help="geodesic guide: blocked within this distance of a box footprint (m)")
++args = parser.parse_args()
++
++# cat_mjlab modules (planner, grid, exact geometry) without cat_ppo: cat_mjlab.model is replaced by a stub that serves the
++# exported training MJCF (our 34.4 kg G1 = the planner's and the scorer's model).
++sys.path.insert(0, args.cat_root)
++_xml = open(args.train_xml).read()
++_stub = types.ModuleType("cat_mjlab.model")
++_stub.assemble_training_xml = lambda *a, **k: _xml
++sys.modules["cat_mjlab.model"] = _stub
++
++import mujoco
++import torch
++
++torch.manual_seed(args.seed)
++
++import blinkmimic.g1.g1_constants as g1c
++import blinkmimic.networks as networks
++from blinkmimic.dr import XiLayout
++from blinkmimic.env import TrackingSim, make_sim
++from blinkmimic.kinematics import Kinematics
++from blinkmimic.mdp import MDP
++from blinkmimic.motion import CONTROL_DT, MotionLib, _gradient
++from blinkmimic.networks import Policy, policy_kwargs
++from blinkmimic.robot import get_robot
++from blinkmimic.rotations import quat_to_mat, so3_log
++
++from cat_mjlab.exact_geometry import ExactGeometry
++from cat_mjlab.planner.data import FRAME_DIM, GOAL_DIM, H, STATE_DIM, euler_zyx, quat_from_euler
++from cat_mjlab.planner.grid import NX, NY, NZ, cell_centres, heading_of, quantize, to_world, wrap
++from cat_mjlab.planner.metrics import ChunkScorer
++from cat_mjlab.planner.model import FlowPlanner, Normalizer
++from cat_mjlab.planner.online import heading_offsets, planner_state
++
++dev = "cuda:0"
++T_EP = int(round(args.episode_s / CONTROL_DT))
++L = T_EP + 60                                     # frames per world buffer (never reaches the clip end within the episode)
++REPLAN = int(round(args.dt / CONTROL_DT))
++CHUNK_DT = 0.1
++UP = int(round(CHUNK_DT / CONTROL_DT))            # 5 sim frames per planner frame
++NCH = H * UP                                      # 100 sim frames per chunk
++
++rows = [json.loads(l) for l in open(args.scenes) if l.strip()]
++rows = rows[args.offset:]
++if args.limit:
++    rows = rows[: args.limit]
++scenes = []
++for r in rows:
++    s = next(json.loads(l) for l in open(os.path.join(r["folder"], "scenes.jsonl")) if json.loads(l)["scene"] == r["scene"])
++    q = np.load(os.path.join(r["folder"], "motions", f"{s['window']}.npz"))["M"].astype(np.float64)
++    scenes.append(dict(scene=r["scene"], family=r["family"], boxes=s["boxes"], qpos=q))
++C = len(scenes)
++shift = np.array([[k * args.spacing, 0.0] for k in range(C)])
++
++# ------------------------------------------------------------------ reference buffers (one clip of L frames per world)
++tmp = tempfile.mkdtemp(prefix="e5_", dir=os.environ.get("TMPDIR"))
++for k, s in enumerate(scenes):
++    M = s["qpos"].copy()
++    if args.mode == "oracle":
++        buf = np.concatenate([M, np.repeat(M[-1:], max(0, L - len(M)), 0)])[:L]
++    else:                                           # frames 0, 1 = the human's (start velocity as B3), then held
++        buf = np.concatenate([M[:2], np.repeat(M[1:2], L - 2, 0)])
++    buf[:, 0] += k * args.spacing
++    np.savez(os.path.join(tmp, f"s{k:03d}.npz"), qpos=buf.astype(np.float32), fps=np.float32(50.0))
++
++_base_spec = g1c.get_spec
++
++
++def transplant_inertials(spec):
++    """W7: shared bodies get the 34.4 kg model's inertials (compiled values, principal frame); bodies only in the 34.4 kg model
++    (fixed Dex3 finger links) are added under the same parent with their inertials and no geoms; BlinkMimic-only fixed bodies
++    (head, sensors, rubber hands, ...) become massless (their mass is inside the 34.4 kg model's torso / pelvis / wrists)."""
++    tm = mujoco.MjModel.from_xml_string(_xml)
++    tname = {tm.body(i).name: i for i in range(tm.nbody)}
++    sb = {b.name: b for b in spec.bodies}
++    for name, b in sb.items():
++        if name in ("world", ""):
++            continue
++        b.explicitinertial = True
++        if name in tname:
++            i = tname[name]
++            b.mass = float(tm.body_mass[i]); b.ipos = tm.body_ipos[i].tolist(); b.iquat = tm.body_iquat[i].tolist()
++            b.inertia = tm.body_inertia[i].tolist()
++        else:
++            b.mass = 1e-6; b.inertia = [1e-9, 1e-9, 1e-9]
++    for name, i in tname.items():
++        if name in sb or name in ("world", "debug_axis") or tm.body_jntnum[i] > 0:
++            continue
++        parent = tm.body(int(tm.body_parentid[i])).name
++        if parent not in sb:
++            continue
++        nb = sb[parent].add_body(name=name, pos=tm.body_pos[i].tolist(), quat=tm.body_quat[i].tolist())
++        nb.explicitinertial = True
++        nb.mass = float(tm.body_mass[i]); nb.ipos = tm.body_ipos[i].tolist(); nb.iquat = tm.body_iquat[i].tolist()
++        nb.inertia = tm.body_inertia[i].tolist()
++        sb[name] = nb
++    return spec
++
++
++def training_raw_spec():
++    """W7(a): Konstantin's 34.4 kg MJCF as is, stripped of its scene parts (floor, light, actuators, sensors, debug body)."""
++    import xml.etree.ElementTree as ET
++    root = ET.fromstring(_xml)
++    for tag in ("actuator", "sensor", "contact", "keyframe"):
++        for el in root.findall(tag):
++            root.remove(el)
++    wb = root.find("worldbody")
++    for el in list(wb):
++        if el.tag == "light" or (el.tag == "geom" and el.get("name") == "floor") or (el.tag == "body" and el.get("name") == "debug_axis"):
++            wb.remove(el)
++    spec = mujoco.MjSpec.from_string(ET.tostring(root, encoding="unicode"))
++    for geom in spec.geoms:
++        if geom.contype or geom.conaffinity:
++            geom.contype, geom.conaffinity = 0, 1
++    return spec
++
++
++def spec_with_boxes():
++    spec = training_raw_spec() if args.robot_mass == "training_raw" else _base_spec()
++    if args.robot_mass == "34kg":
++        spec = transplant_inertials(spec)
++    if args.no_obstacles:
++        return spec
++    for k, s in enumerate(scenes):
++        for i, b in enumerate(s["boxes"]):
++            c, h, y = b["center"], b["half"], float(b.get("yaw", 0.0))
++            g = spec.worldbody.add_geom()
++            g.name = f"cosbox_{k}_{i}"
++            g.type = mujoco.mjtGeom.mjGEOM_BOX
++            g.size = [float(h[0]), float(h[1]), float(h[2])]
++            g.pos = [float(c[0]) + k * args.spacing, float(c[1]), float(c[2])]
++            g.quat = [np.cos(y / 2), 0.0, 0.0, np.sin(y / 2)]
++            g.contype, g.conaffinity = (2, 0) if os.environ.get("BM_UNIFIED", "0") == "1" else (1, 1)   # W8: proxy-only contact
++            g.rgba = [0.55, 0.65, 0.8, 0.5]
++    return spec
++
++
++g1c.get_spec = spec_with_boxes
++os.environ["BM_MOTION_GLOB"] = "*.npz"
++robot = get_robot("g1")
++import dataclasses
++
++robot = dataclasses.replace(robot, motion_glob="*.npz", nconmax=256)
++kin = Kinematics(robot, dev)
++motion = MotionLib.from_dir(tmp, robot, kin, dev)
++assert motion.names == [f"s{k:03d}" for k in range(C)]
++assert bool((motion.clip_len == L).all()), "buffers must not be resampled"
++mdp = MDP(kin, motion, torch.tensor(robot.default_joint_pos_list(), device=dev), XiLayout(robot, dev).dim, robot.sensing)
++ck = torch.load(args.ckpt, map_location=dev)
++a_ = ck["args"]
++widths = lambda key: tuple(int(x) for x in a_.get(key, "2048,1024,512,256").split(","))  # noqa: E731
++pi = Policy(mdp.obs_dim, motion.goal_dim(a_["goal_frames"]), robot.num_joints, hist=a_["hist"],
++            enc_hidden=widths("enc_hidden"), dec_hidden=widths("dec_hidden"), **policy_kwargs(a_, robot)).to(dev)
++pi.load_state_dict(ck["pi"]); pi.eval()
++networks.AMP_DTYPE = torch.bfloat16 if a_.get("amp", "none") == "bf16" else None
++
++env = TrackingSim(make_sim(robot), C, robot, motion, mdp, dev, eval_mode=True, randomize=False)
++mj = env.sim.mj_model
++box_ids = [g for g in range(mj.ngeom) if "cosbox_" in (mj.geom(g).name or "")]
++is_box = torch.zeros(mj.ngeom + 1, dtype=torch.bool, device=dev); is_box[box_ids] = True
++hand_bodies = {b for b in range(mj.nbody) if any(t in (mj.body(b).name or "") for t in ("wrist", "hand"))}
++is_hand = torch.zeros(mj.ngeom + 1, dtype=torch.bool, device=dev)
++for g in range(mj.ngeom):
++    if int(mj.geom_bodyid[g]) in hand_bodies:
++        is_hand[g] = True
++print(f"{C} scenes, {len(box_ids)} boxes, mode {args.mode}, rtc {args.rtc}, dt {args.dt}, speed {args.speed}, "
++      f"robot mass {sum(float(mj.body_mass[i]) for i in range(mj.nbody) if (mj.body(i).name or '').startswith('robot/')):.2f} kg", flush=True)
++
++# reference buffer [C, L, 36] (world qpos, incl. the scene shift), the source of truth for the MotionLib arrays
++_q0 = np.stack([np.load(os.path.join(tmp, f"s{k:03d}.npz"))["qpos"] for k in range(C)])
++ref = torch.as_tensor(_q0, dtype=torch.float32, device=dev)          # exact stored frames (quaternions as given)
++shift_t = torch.as_tensor(shift, dtype=torch.float32, device=dev)
++J = robot.num_joints
++
++
++def refresh_motion():
++    """Recompute every MotionLib array from ref (as MotionLib.__init__ does, per clip)."""
++    p, quat, j = ref[..., :3], ref[..., 3:7], ref[..., 7:]
++    quat = quat / quat.norm(dim=-1, keepdim=True).clamp_min(1e-9)
++    R = quat_to_mat(quat)                                                       # [C, L, 3, 3]
++    v = torch.stack([_gradient(p[k], CONTROL_DT) for k in range(C)])
++    qd = torch.stack([_gradient(j[k], CONTROL_DT) for k in range(C)])
++    w = torch.zeros_like(p)
++    w[:, 1:-1] = so3_log(R[:, 2:] @ R[:, :-2].transpose(-1, -2)) / (2 * CONTROL_DT)
++    w[:, 0] = so3_log(R[:, 1] @ R[:, 0].transpose(-1, -2)) / CONTROL_DT
++    w[:, -1] = so3_log(R[:, -1] @ R[:, -2].transpose(-1, -2)) / CONTROL_DT
++    fl = lambda x: x.reshape(C * L, *x.shape[2:])  # noqa: E731
++    m = motion
++    m.root_p.copy_(fl(p)); m.root_R.copy_(fl(R)); m.root_v.copy_(fl(v)); m.root_w.copy_(fl(w))
++    m.q.copy_(fl(j)); m.qd.copy_(fl(qd))
++    for s0 in range(0, m.num_frames, 65536):
++        e = min(s0 + 65536, m.num_frames)
++        out = kin.forward(m.root_p[s0:e], m.root_R[s0:e], m.root_v[s0:e], m.root_w[s0:e], m.q[s0:e], m.qd[s0:e])
++        m.body_p[s0:e], m.body_R[s0:e], m.body_v[s0:e], m.body_w[s0:e] = out[0], out[1], out[2], out[3]
++    Rt = m.root_R.transpose(-1, -2)
++    m.root_v_local.copy_((Rt @ m.root_v.unsqueeze(-1)).squeeze(-1))
++    m.root_w_local.copy_((Rt @ m.root_w.unsqueeze(-1)).squeeze(-1))
++    m.root_gz.copy_(m.root_R[:, 2, 2])
++
++
++refresh_motion()
++
++# ------------------------------------------------------------------ planner
++G = ExactGeometry(dev, model=mujoco.MjModel.from_xml_string(_xml))
++goal_xy = torch.as_tensor(np.stack([s["qpos"][-1, :2] for s in scenes]), dtype=torch.float32, device=dev)   # chord frame
++start_xy = torch.as_tensor(np.stack([s["qpos"][0, :2] for s in scenes]), dtype=torch.float32, device=dev)
++chord = goal_xy - start_xy
++chord_len = chord.norm(dim=-1).clamp_min(1e-6)
++chord_dir = chord / chord_len[:, None]
++chord_yaw = torch.atan2(chord_dir[:, 1], chord_dir[:, 0])
++
++
++def build_geodesic(cell=0.05, band=(0.35, 1.0), inflate=0.12, margin=1.5):
++    """Per scene: a 2D grid (chord frame) whose cells are 'blocked' when within `inflate` of the footprint of a box that overlaps
++    the leg/torso height band (overhead boxes for ducking and low boxes for stepping over do not block); geodesic distance to
++    the goal (8-connected Dijkstra, entering a blocked cell costs 10x); per cell the steepest-descent successor. Returns
++    flat arrays over all scenes and per-scene grid descriptors."""
++    from scipy.sparse import coo_matrix
++    from scipy.sparse.csgraph import dijkstra
++    succ_all, xy_all, desc, off = [], [], [], 0
++    for k, sc in enumerate(scenes):
++        gx, gy = sc["qpos"][-1, :2]; sx, sy = sc["qpos"][0, :2]
++        x0, x1 = min(sx, gx) - margin, max(sx, gx) + margin; y0, y1 = min(sy, gy) - margin, max(sy, gy) + margin
++        nx, ny = int(np.ceil((x1 - x0) / cell)), int(np.ceil((y1 - y0) / cell))
++        X, Y = np.meshgrid(x0 + cell * (np.arange(nx) + .5), y0 + cell * (np.arange(ny) + .5), indexing="ij")
++        blocked = np.zeros((nx, ny), bool)
++        for b in sc["boxes"]:
++            c, h, yw = np.asarray(b["center"]), np.asarray(b["half"]), float(b.get("yaw", 0.0))
++            if c[2] - h[2] >= band[1] or c[2] + h[2] <= band[0]:
++                continue
++            dx, dy = X - c[0], Y - c[1]
++            lx, ly = np.cos(yw) * dx + np.sin(yw) * dy, -np.sin(yw) * dx + np.cos(yw) * dy
++            d = np.hypot(np.maximum(np.abs(lx) - h[0], 0), np.maximum(np.abs(ly) - h[1], 0))
++            blocked |= d < inflate
++        idx = np.arange(nx * ny).reshape(nx, ny)
++        rows, cols, w = [], [], []
++        for ddx, ddy in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
++            a = idx[max(0, -ddx):nx - max(0, ddx), max(0, -ddy):ny - max(0, ddy)]
++            bb = idx[max(0, ddx):nx + min(0, ddx), max(0, ddy):ny + min(0, ddy)]
++            ln = cell * np.hypot(ddx, ddy)
++            rows.append(a.ravel()); cols.append(bb.ravel())
++            w.append(ln * (1 + 9 * blocked.ravel()[bb.ravel()]))
++        A = coo_matrix((np.concatenate(w), (np.concatenate(rows), np.concatenate(cols))), shape=(nx * ny, nx * ny)).tocsr()
++        gi = int(np.clip((gx - x0) // cell, 0, nx - 1)) * ny + int(np.clip((gy - y0) // cell, 0, ny - 1))
++        D = dijkstra(A.T, indices=gi)                          # distance from every cell TO the goal
++        D[~np.isfinite(D)] = 1e9
++        Dg = D.reshape(nx, ny); best = idx.copy(); bestd = Dg.copy()
++        for ddx, ddy in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
++            sh = np.full_like(Dg, 1e18); shi = idx.copy()
++            sh[max(0, -ddx):nx + min(0, -ddx), max(0, -ddy):ny + min(0, -ddy)] = Dg[max(0, ddx):nx + min(0, ddx), max(0, ddy):ny + min(0, ddy)]
++            shi[max(0, -ddx):nx + min(0, -ddx), max(0, -ddy):ny + min(0, -ddy)] = idx[max(0, ddx):nx + min(0, ddx), max(0, ddy):ny + min(0, ddy)]
++            better = sh < bestd
++            best = np.where(better, shi, best); bestd = np.where(better, sh, bestd)
++        succ_all.append(best.ravel() + off); xy_all.append(np.stack((X.ravel(), Y.ravel()), 1))
++        desc.append((x0, y0, nx, ny, off, gi + off)); off += nx * ny
++    return (torch.as_tensor(np.concatenate(succ_all), device=dev), torch.as_tensor(np.concatenate(xy_all), dtype=torch.float32, device=dev),
++            torch.as_tensor(np.array(desc, dtype=np.float64), device=dev))
++
++
++if args.guide == "geodesic":
++    geo_succ, geo_xy, geo_desc = build_geodesic(inflate=args.geo_inflate)
++
++
++def geodesic_goal(origin, dist):
++    """Look-ahead point [C, 2] `dist` [C] m along the steepest-descent path from origin [C, 2], and the path heading there."""
++    x0, y0, nx, ny, off = geo_desc[:, 0], geo_desc[:, 1], geo_desc[:, 2].long(), geo_desc[:, 3].long(), geo_desc[:, 4].long()
++    ix = ((origin[:, 0].double() - x0) / 0.05).floor().long().clamp(min=0); ix = torch.minimum(ix, nx - 1)
++    iy = ((origin[:, 1].double() - y0) / 0.05).floor().long().clamp(min=0); iy = torch.minimum(iy, ny - 1)
++    cur = off + ix * ny + iy
++    pos = origin.clone(); run = torch.zeros(C, device=dev)
++    for _ in range(400):
++        nxt = geo_succ[cur]
++        step = (geo_xy[nxt] - pos).norm(dim=-1)
++        go = (run < dist) & (nxt != cur)
++        if not bool(go.any()):
++            break
++        run = torch.where(go, run + step, run); pos = torch.where(go[:, None], geo_xy[nxt], pos); cur = torch.where(go, nxt, cur)
++    ahead = geo_xy[geo_succ[geo_succ[cur]]] - pos
++    hd = torch.where(ahead.norm(dim=-1) > 1e-6, torch.atan2(ahead[:, 1], ahead[:, 0]), chord_yaw)
++    return pos, hd
++
++if args.mode == "planner":
++    pk = torch.load(args.planner, map_location="cpu", weights_only=True)
++    planner = FlowPlanner(**pk["config"]).to(dev).eval()
++    planner.load_state_dict(pk["model"])
++    for prm in planner.parameters():
++        prm.requires_grad_(False)
++    norm = Normalizer(np.zeros((2, STATE_DIM)), np.zeros((2, GOAL_DIM)), np.zeros((2, H, FRAME_DIM))).to(dev)
++    norm.load_state_dict(pk["norm"])
++    scorer = ChunkScorer(G.model, dev)
++    gen = torch.Generator(device=dev).manual_seed(args.seed)
++    K = args.samples
++    offsets = torch.zeros(K, device=dev) if args.no_offsets else torch.tensor(heading_offsets(K), device=dev)
++    # boxes, padded [C, B, ...] in the chord frame
++    nb = max(len(s["boxes"]) for s in scenes)
++    bc = torch.zeros(C, nb, 3, device=dev); bh = torch.full((C, nb, 3), -1.0, device=dev); by = torch.zeros(C, nb, device=dev)
++    for k, s in enumerate(scenes):
++        for i, b in enumerate(s["boxes"]):
++            bc[k, i] = torch.tensor(b["center"]); bh[k, i] = torch.tensor(b["half"]); by[k, i] = float(b.get("yaw", 0.0))
++    bvalid = bh[..., 0] > 0
++    if args.no_obstacles:
++        bvalid[:] = False
++    local_cells = cell_centres(dev).reshape(1, -1, 3)
++
++    # RTC soft mask over planner frames (index i = 0 .. H-1 = times 0.1 .. 2.0 s): overlap n frames
++    n_ov = int(round((args.horizon - args.dt) / CHUNK_DT))
++    if args.rtc_window > 0:
++        if args.rtc_window > n_ov:
++            print(f"rtc_window {args.rtc_window} > overlap {n_ov}: capped", flush=True)
++        n_ov = min(args.rtc_window, n_ov)
++    wmask = torch.zeros(H, device=dev)
++    for i in range(min(n_ov, H)):
++        if i == 0:
++            wmask[i] = 1.0
++        else:
++            c = (n_ov - i) / n_ov
++            wmask[i] = c * (math.exp(c) - 1) / (math.e - 1)
++    print("rtc mask", [round(float(x), 3) for x in wmask], flush=True)
++
++    # Catmull-Rom basis: 50 Hz samples u = 1 .. NCH (times 0.02 .. 2.0 s) from 21 keyframes (0 .. 2.0 s)
++    basis = torch.zeros(NCH, H + 1)
++    for u in range(1, NCH + 1):
++        x = u / UP
++        i = min(int(math.floor(x)), H - 1)
++        t = x - i
++        h00, h10, h01, h11 = 2 * t**3 - 3 * t**2 + 1, t**3 - 2 * t**2 + t, -2 * t**3 + 3 * t**2, t**3 - t**2
++        # tangents (per keyframe unit): m_i = (P_{i+1} - P_{i-1}) / 2, one-sided at the ends
++        def tang(idx):
++            e = torch.zeros(H + 1)
++            if idx == 0:
++                e[1] += 1; e[0] -= 1
++            elif idx == H:
++                e[H] += 1; e[H - 1] -= 1
++            else:
++                e[idx + 1] += 0.5; e[idx - 1] -= 0.5
++            return e
++        row = torch.zeros(H + 1)
++        row[i] += h00; row[i + 1] += h01
++        row += h10 * tang(i) + h11 * tang(i + 1)
++        basis[u - 1] = row
++    basis = basis.to(dev)
++
++
++def box_sdf(points, w):
++    """Exact SDF [n, P] of chord-frame points [n, P, 3] to the boxes of worlds w [n] (floor excluded)."""
++    c, h, y, ok = bc[w], bh[w], by[w], bvalid[w]
++    d = torch.full(points.shape[:2], 10.0, device=dev)
++    for i in range(nb):
++        p = points - c[:, i, None]
++        cy, sy = torch.cos(y[:, i])[:, None], torch.sin(y[:, i])[:, None]
++        lx = cy * p[..., 0] + sy * p[..., 1]; ly = -sy * p[..., 0] + cy * p[..., 1]
++        q = torch.stack((lx, ly, p[..., 2]), -1).abs() - h[:, i, None]
++        di = q.clamp_min(0).norm(dim=-1) + q.amax(-1).clamp_max(0)
++        d = torch.where(ok[:, i, None], torch.minimum(d, di), d)
++    return d
++
++
++def scene_grid(origin, yaw, chunk=40):
++    out = []
++    for a in range(0, C, chunk):
++        w = torch.arange(a, min(a + chunk, C), device=dev)
++        pts = to_world(local_cells.expand(len(w), -1, -1), origin[w], yaw[w])
++        out.append(quantize(box_sdf(pts, w)).reshape(len(w), NX, NY, NZ))
++    return torch.cat(out)
++
++
++def velocity(x, t, st, gl, tokens, null):
++    v = planner(x, t, st, gl, tokens)
++    if null is not None:
++        v0 = planner(x, t, st, gl, null)
++        v = v0 + args.cfg * (v - v0)
++    return v.float()
++
++
++def sample(state, goal, grid, Y=None, Wm=None):
++    """Denormalized chunks [C, K, H, 35]; Y [C*K, H, 35] (normalized target) + Wm [C*K, H] -> RTC guidance."""
++    m, k = goal.shape[:2]
++    st = norm.norm("state", state).repeat_interleave(k, 0)
++    gl = norm.norm("goal", goal.reshape(m * k, GOAL_DIM))
++    with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
++        tokens = planner.scene_tokens(grid, torch.ones(m, dtype=torch.bool, device=dev)).repeat_interleave(k, 0)
++        null = planner.scene_tokens(None, torch.zeros(m * k, dtype=torch.bool, device=dev)) if args.cfg != 1.0 else None
++    x = torch.randn((m * k, H, FRAME_DIM), device=dev, generator=gen)
++    n = args.ode_steps
++    for i in range(n):
++        t = i / n
++        tt = torch.full((m * k,), t, device=dev)
++        if Y is None:
++            with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
++                v = velocity(x, tt, st, gl, tokens, null)
++        else:
++            xg = x.detach().requires_grad_(True)
++            with torch.enable_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
++                v = velocity(xg, tt, st, gl, tokens, null)
++                x1 = xg + (1 - t) * v
++                err = ((Y - x1.float()) * Wm[..., None]).detach()
++                g, = torch.autograd.grad(x1.float(), xg, grad_outputs=err)
++            r2 = (1 - t) ** 2 / (t**2 + (1 - t) ** 2)
++            wgt = args.beta if t == 0 else min(args.beta, (1 - t) / (t * r2))
++            v = v.detach() + wgt * g.float()
++        x = (x + v / n).detach()
++    return norm.denorm("chunk", x.float()).reshape(m, k, H, FRAME_DIM)
++
++
++def robot_qpos_qvel():
++    """Chord-frame qpos [C, 36] and MuJoCo-convention qvel [C, 35] of the robots."""
++    idx = env.robot.indexing
++    rq = env.sim.data.qpos[:, idx.free_joint_q_adr].clone()
++    rv = env.sim.data.qvel[:, idx.free_joint_v_adr].clone()
++    rq[:, :3] -= env.scene.env_origins
++    rq[:, :2] -= shift_t
++    d = env.robot.data
++    return torch.cat((rq, d.joint_pos), -1), torch.cat((rv, d.joint_vel), -1)
++
++
++def to_feat(qpos):
++    """qpos [..., 36] -> (xy [..., 2], z, yaw, roll, pitch, joints [..., 29])."""
++    roll, pitch, yaw = euler_zyx(qpos[..., 3:7])
++    return qpos[..., :2], qpos[..., 2], yaw, roll, pitch, qpos[..., 7:]
++
++
++log_replans = []
++stats_acc = dict(replans=0, all_collide=0, chosen_clear=[], plan_ms=[])
++
++
++def replan(fcur, active):
++    """Plan for every world from its measured state at frame index fcur [C] (global frame ids); write the buffer."""
++    t0 = time.time()
++    qpos, qvel = robot_qpos_qvel()
++    qpos = torch.nan_to_num(qpos); qvel = torch.nan_to_num(qvel).clamp(-50, 50)
++    origin, yaw0 = qpos[:, :2], heading_of(qpos[:, 3:7])
++    c0, s0 = yaw0.cos(), yaw0.sin()
++    loc = lambda d: torch.stack((c0 * d[..., 0] + s0 * d[..., 1], -s0 * d[..., 0] + c0 * d[..., 1]), -1)  # noqa: E731
++    state = planner_state(qpos, qvel)
++    grid = scene_grid(origin, yaw0)
++    # local goal: chord point v * horizon ahead of the robot's progress
++    s = ((origin - start_xy) * chord_dir).sum(-1).clamp(min=0.0)
++    s = torch.minimum(s, chord_len)
++    sg = torch.minimum(s + args.speed * args.horizon, chord_len)
++    P = start_xy + chord_dir * sg[:, None]
++    gyaw = chord_yaw
++    if args.guide == "geodesic":
++        P, gyaw = geodesic_goal(origin, torch.full((C,), args.speed * args.horizon, device=dev))
++        near = (goal_xy - origin).norm(dim=-1) <= args.speed * args.horizon          # last stretch: the goal itself
++        P = torch.where(near[:, None], goal_xy, P); gyaw = torch.where(near, chord_yaw, gyaw)
++    end = loc(P - origin)
++    hd = wrap(gyaw - yaw0)[:, None] + offsets[None]
++    spd = end.norm(dim=-1) / args.horizon
++    goal = torch.stack((end[:, None, 0].expand(C, K), end[:, None, 1].expand(C, K), hd.sin(), hd.cos(),
++                        spd[:, None].expand(C, K)), -1)
++    k_local = fcur - motion.clip_start                                                 # frame within each world's clip
++    wid = torch.arange(C, device=dev)
++    Y = Wm = old_feat = None
++    if (args.rtc or args.switch_penalty > 0) and log_replans:                                                       # previous chunk exists
++        fi = (k_local[:, None] + UP * torch.arange(1, H + 1, device=dev)[None]).clamp(max=L - 1)   # [C, H]
++        old = ref[wid[:, None], fi].clone(); old[..., :2] -= shift_t[:, None]
++        oxy, oz, oyaw, oroll, opitch, oj = to_feat(old)
++        if args.rtc == 2:
++            # re-anchored RTC: the old plan's continuation seen from its own current pose, moved rigidly (SE(2)) onto the
++            # robot: in the new chunk frame = old frames expressed in the old reference's current heading frame
++            cur_old = ref[wid, k_local].clone(); cur_old[:, :2] -= shift_t
++            pxy, _, pyaw, _, _, _ = to_feat(cur_old)
++            fo, fy, cc, ss = pxy, pyaw, pyaw.cos(), pyaw.sin()
++        else:
++            fo, fy, cc, ss = origin, yaw0, c0, s0
++        lxy = torch.stack((cc[:, None] * (oxy[..., 0] - fo[:, None, 0]) + ss[:, None] * (oxy[..., 1] - fo[:, None, 1]),
++                           -ss[:, None] * (oxy[..., 0] - fo[:, None, 0]) + cc[:, None] * (oxy[..., 1] - fo[:, None, 1])), -1)
++        feat = torch.cat((lxy, oz[..., None], wrap(oyaw - fy[:, None])[..., None], oroll[..., None], opitch[..., None], oj), -1)
++        old_feat = feat
++        if args.rtc:
++            Y = norm.norm("chunk", feat).repeat_interleave(K, 0)
++            Wm = wmask[None].expand(C * K, H)
++    chunks = sample(state, goal, grid, Y, Wm)
++    sc = scorer.score(chunks, grid, goal[:, 0], batch_frames=args.score_batch)
++    score = sc["min_clear"].clamp(max=args.clear_cap) - args.side_penalty * offsets.sin().abs()[None]
++    if args.switch_penalty > 0 and old_feat is not None:
++        # online.py: mean disagreement over the next 1 s (pelvis xy + 0.2 m per rad of heading) with the replaced chunk
++        gap = (chunks[:, :, :10, :2] - old_feat[:, None, :10, :2]).norm(dim=-1).mean(-1) \
++            + 0.2 * wrap(chunks[:, :, :10, 3] - old_feat[:, None, :10, 3]).abs().mean(-1)
++        score = score - args.switch_penalty * gap
++    best = score.argmax(-1)
++    pick = chunks[wid, best]                                                           # [C, H, 35]
++    # keyframes (21) in the chord frame as (x, y, z, yaw(unwrapped), roll, pitch, joints)
++    xy = origin[:, None] + torch.stack((c0[:, None] * pick[..., 0] - s0[:, None] * pick[..., 1],
++                                        s0[:, None] * pick[..., 0] + c0[:, None] * pick[..., 1]), -1)
++    yaw = yaw0[:, None] + pick[..., 3]
++    if args.rtc == 1:                       # continuous reference (from the old reference's current pose)
++        cur = ref[wid, k_local].clone(); cur[:, :2] -= shift_t
++    else:                                   # hard switch / re-anchored RTC: the new reference starts at the robot
++        cur = qpos
++    cxy, cz, cyaw, croll, cpitch, cj = to_feat(cur)
++    kxy = torch.cat((cxy[:, None], xy), 1)
++    kyaw = torch.cat((cyaw[:, None], yaw), 1)
++    kyaw = kyaw[:, :1] + torch.cumsum(torch.cat((torch.zeros_like(kyaw[:, :1]), wrap(kyaw[:, 1:] - kyaw[:, :-1])), 1), 1)
++    kz = torch.cat((cz[:, None], pick[..., 2]), 1)
++    kr = torch.cat((croll[:, None], pick[..., 4]), 1); kp = torch.cat((cpitch[:, None], pick[..., 5]), 1)
++    kj = torch.cat((cj[:, None], pick[..., 6:]), 1)
++    key = torch.cat((kxy, kz[..., None], kyaw[..., None], kr[..., None], kp[..., None], kj), -1)   # [C, 21, 35]
++    up = torch.einsum("uk,ckd->cud", basis, key)                                       # [C, 100, 35]
++    quat = quat_from_euler(up[..., 4], up[..., 5], up[..., 3])
++    newq = torch.cat((up[..., :2] + shift_t[:, None], up[..., 2:3], quat, up[..., 6:]), -1)   # [C, 100, 36] world
++    curq = torch.cat((kxy[:, 0] + shift_t, kz[:, :1], quat_from_euler(kr[:, 0], kp[:, 0], kyaw[:, 0]), kj[:, 0]), -1)
++    act = active.clone()
++    for k in torch.nonzero(act).flatten().tolist():
++        a = int(k_local[k])
++        if args.rtc != 1:
++            ref[k, a] = curq[k]
++        n = min(NCH, L - 1 - a)
++        if n <= 0:
++            continue
++        ref[k, a + 1:a + 1 + n] = newq[k, :n]
++        if a + 1 + n < L:
++            ref[k, a + 1 + n:] = newq[k, n - 1]
++    refresh_motion()
++    torch.cuda.synchronize()
++    torch.cuda.empty_cache()                 # shared GPUs: hand the planner's scratch memory back before Warp's next graph
++    ms = (time.time() - t0) * 1000
++    cl = sc["min_clear"][wid, best]
++    stats_acc["replans"] += int(act.sum()); stats_acc["all_collide"] += int(((sc["min_clear"] < 0).all(-1) & act).sum())
++    stats_acc["chosen_clear"] += cl[act].tolist(); stats_acc["plan_ms"].append(ms)
++    log_replans.append(dict(step=int(k_local[0]), P=(P).cpu().numpy().astype(np.float32), s=s.cpu().numpy().astype(np.float32),
++                            best=best.cpu().numpy().astype(np.int8), clear=sc["min_clear"].cpu().numpy().astype(np.float32),
++                            active=act.cpu().numpy()))
++
++
++# ------------------------------------------------------------------ rollout
++import warp as wp
++
++wpd = env.sim.wp_data
++clip_of = torch.arange(C, device=dev)
++env.reset(clip_of, motion.clip_start[clip_of].clone())
++Kf, Hh = a_["goal_frames"], a_["hist"]
++hist = None
++first_contact = torch.full((C,), -1, dtype=torch.long, device=dev)
++first_hand = torch.full((C,), -1, dtype=torch.long, device=dev)
++fail_step = torch.full((C,), -1, dtype=torch.long, device=dev)
++fall_step = torch.full((C,), -1, dtype=torch.long, device=dev)
++goal_step = torch.full((C,), -1, dtype=torch.long, device=dev)
++rec = np.zeros((T_EP, C, 36), np.float32)
++rec_ref = np.zeros((T_EP, C, 3), np.float32)
++body_err = np.zeros((T_EP, C), np.float32)
++alive_rec = np.zeros((T_EP, C), bool)
++t_start = time.time()
++with torch.no_grad():
++    for step in range(T_EP):
++        alive = ~env.done_eval & (goal_step < 0)
++        if args.mode == "planner" and step % REPLAN == 0:
++            replan(env.f.clone(), alive)
++        o = env.observe()
++        hist = o.unsqueeze(1).repeat(1, Hh, 1) if hist is None else torch.cat((hist[:, 1:], o.unsqueeze(1)), 1)
++        g = motion.goal(env.f, Kf)
++        a = pi(hist, g)
++        env.step(a)
++        newly_failed = env.failed_eval & (fail_step < 0)
++        fail_step = torch.where(newly_failed, torch.full_like(fail_step, step), fail_step)
++        S = env.state()
++        Rm = S[1]
++        w_ = torch.sqrt(torch.clamp(1 + Rm[:, 0, 0] + Rm[:, 1, 1] + Rm[:, 2, 2], min=1e-9)) / 2
++        quat = torch.stack((w_, (Rm[:, 2, 1] - Rm[:, 1, 2]) / (4 * w_), (Rm[:, 0, 2] - Rm[:, 2, 0]) / (4 * w_),
++                            (Rm[:, 1, 0] - Rm[:, 0, 1]) / (4 * w_)), -1)
++        qw = torch.cat((S[0], quat, S[4]), -1)
++        qc = qw.clone(); qc[:, :2] -= shift_t
++        rec[step] = qc.cpu().numpy(); alive_rec[step] = alive.cpu().numpy()
++        fref = env.f
++        rp = motion.root_p[fref].clone(); rp[:, :2] -= shift_t
++        rec_ref[step] = rp.cpu().numpy()
++        bp = kin.forward(*S)[0]
++        body_err[step] = (bp - motion.body_p[fref]).norm(dim=-1).pow(2).mean(-1).sqrt().cpu().numpy()
++        fell = (S[0][:, 2] < 0.40) | (Rm[:, 2, 2] < 0.5)
++        fall_step = torch.where(fell & (fall_step < 0) & alive, torch.full_like(fall_step, step), fall_step)
++        n = int(wp.to_torch(wpd.nacon)[0])
++        if n:
++            geom = wp.to_torch(wpd.contact.geom)[:n].long(); wid = wp.to_torch(wpd.contact.worldid)[:n].long()
++            dist = wp.to_torch(wpd.contact.dist)[:n]
++            gb = is_box[geom.clamp(min=0)]
++            hit = (gb[:, 0] ^ gb[:, 1]) & (dist < 0)
++            other = torch.where(gb[:, 0], geom[:, 1], geom[:, 0]).clamp(min=0)
++            hit_w = torch.zeros(C, dtype=torch.bool, device=dev).index_put_((wid[hit],), torch.ones_like(wid[hit], dtype=torch.bool))
++            hand_hit = hit & is_hand[other]
++            hand_w = torch.zeros(C, dtype=torch.bool, device=dev).index_put_((wid[hand_hit],), torch.ones_like(wid[hand_hit], dtype=torch.bool))
++            first_contact = torch.where(hit_w & (first_contact < 0) & ~env.failed_eval, torch.full_like(first_contact, step), first_contact)
++            first_hand = torch.where(hand_w & (first_hand < 0) & ~env.failed_eval, torch.full_like(first_hand, step), first_hand)
++        # C4 goal test (our model's FK): pelvis and both ankle-roll bodies within 0.30 m xy of G
++        pel, _, feet = G.keypoints(qc)
++        pts = torch.cat((pel[:, None, :2], feet[:, :, :2]), 1)
++        within = ((pts - goal_xy[:, None]).norm(dim=-1) <= 0.30).all(-1)
++        goal_step = torch.where(within & (goal_step < 0) & ~env.done_eval, torch.full_like(goal_step, step), goal_step)
++        env.f = torch.minimum(env.f, motion.clip_end[motion.clip_id[env.f]] - 1)
++        if step % 250 == 0:
++            print(f"step {step} alive {int(alive.sum())} goal {int((goal_step >= 0).sum())} failed {int(env.failed_eval.sum())} "
++                  f"contact {int((first_contact >= 0).sum())} {time.time() - t_start:.0f}s", flush=True)
++        if not bool(((~env.done_eval) & (goal_step < 0)).any()):
++            rec, rec_ref, body_err, alive_rec = rec[: step + 1], rec_ref[: step + 1], body_err[: step + 1], alive_rec[: step + 1]
++            break
++
++os.makedirs(args.out, exist_ok=True)
++gs, fc, fh, fs, fa = (x.cpu().numpy() for x in (goal_step, first_contact, first_hand, fail_step, fall_step))
++res = []
++for k, s in enumerate(scenes):
++    end = gs[k] if gs[k] >= 0 else (fs[k] if fs[k] >= 0 else len(rec) - 1)
++    before = lambda x: bool(x >= 0 and (gs[k] < 0 or x <= gs[k]))  # noqa: E731
++    pe = np.linalg.norm(rec[: end + 1, k, :2] - rec_ref[: end + 1, k, :2], axis=-1)
++    res.append(dict(scene=s["scene"], family=s["family"], goal_step=int(gs[k]), first_contact_step=int(fc[k]),
++                    first_hand_contact_step=int(fh[k]), fail_step=int(fs[k]), fall_step=int(fa[k]),
++                    goal_c4=bool(gs[k] >= 0), contact=before(fc[k]), hand_contact=before(fh[k]), failed=before(fs[k]),
++                    fall=before(fa[k]), contact_any=bool(fc[k] >= 0),
++                    clean_c4=bool(gs[k] >= 0 and not before(fc[k]) and not before(fs[k])),
++                    time_to_goal_s=float(gs[k] * CONTROL_DT) if gs[k] >= 0 else None,
++                    pelvis_ref_err_med_m=float(np.median(pe)), body_err_med_m=float(np.median(body_err[: end + 1, k])),
++                    chord_m=float(chord_len[k]), steps=int(end + 1)))
++json.dump(res, open(os.path.join(args.out, "per_scene.json"), "w"), indent=1)
++np.savez_compressed(os.path.join(args.out, "rollouts.npz"), qpos=rec, alive=alive_rec, ref_root=rec_ref, body_err=body_err,
++                    scenes=np.array([s["scene"] for s in scenes]))
++if log_replans:
++    np.savez_compressed(os.path.join(args.out, "replans.npz"), step=np.array([r["step"] for r in log_replans]),
++                        P=np.stack([r["P"] for r in log_replans]), s=np.stack([r["s"] for r in log_replans]),
++                        best=np.stack([r["best"] for r in log_replans]), clear=np.stack([r["clear"] for r in log_replans]),
++                        active=np.stack([r["active"] for r in log_replans]))
++summ = {k: round(float(np.mean([r[k] for r in res])), 4) for k in ("clean_c4", "goal_c4", "contact", "hand_contact", "failed", "fall")}
++summ.update(n=C, wall_s=round(time.time() - t_start, 1), args=vars(args))
++if stats_acc["replans"]:
++    cc = np.array(stats_acc["chosen_clear"])
++    summ["planner"] = dict(replans=stats_acc["replans"], all_samples_collide=round(stats_acc["all_collide"] / stats_acc["replans"], 4),
++                           chosen_clear_p5_p50=[round(float(np.percentile(cc, 5)), 4), round(float(np.median(cc)), 4)],
++                           chosen_collide=round(float((cc < 0).mean()), 4), plan_ms_median=round(float(np.median(stats_acc["plan_ms"])), 1))
++json.dump(summ, open(os.path.join(args.out, "summary.json"), "w"), indent=1)
++print(json.dumps({k: v for k, v in summ.items() if k != "args"}), flush=True)
+diff --git a/tools/e5_compare.py b/tools/e5_compare.py
+new file mode 100644
+index 0000000..5609712
+--- /dev/null
++++ b/tools/e5_compare.py
+@@ -0,0 +1,105 @@
++"""E5 comparison: per arm the runs (speeds) are averaged per scene (as C4); paired scene-bootstrap 95 % CIs against the C4
++arms (Konstantin's per-scene results, matched speeds) and between E5 arms.
++
++  python tools/e5_compare.py --arm main=DIR_v0.15,DIR_v0.30 --arm hard=... --ref main --out compare.json [--c4 /l/.../cos/c4]
++A run directory's speed is read from its summary.json (args.speed); oracle runs (mode oracle) are compared with both C4 speeds.
++"""
++import argparse
++import json
++from pathlib import Path
++
++import numpy as np
++
++ap = argparse.ArgumentParser()
++ap.add_argument("--arm", action="append", required=True, help="name=dir[,dir...]")
++ap.add_argument("--ref", required=True, help="the E5 arm compared with everything else")
++ap.add_argument("--c4", default="/l/users/konstantin.smirnov/cos/c4")
++ap.add_argument("--out", required=True)
++ap.add_argument("--key", default="clean_c4", help="E5 per-scene success key (clean_proxy = goal, no 35-primitive proxy contact, no failure)")
++a = ap.parse_args()
++
++
++def boot(d, n=4000, seed=0):
++    rng = np.random.default_rng(seed)
++    m = d[rng.integers(0, len(d), (n, len(d)))].mean(1)
++    return [round(float(np.percentile(m, 2.5)), 3), round(float(np.percentile(m, 97.5)), 3)]
++
++
++KEYS = ("clean_c4", "contact", "hand_contact", "failed", "goal_c4", "clean_proxy", "proxy_contact")
++arms = {}
++for spec in a.arm:
++    name, dirs = spec.split("=", 1)
++    runs = {}
++    for d in dirs.split(","):
++        d = Path(d)
++        per = json.load(open(d / ("per_scene_scored.json" if (d / "per_scene_scored.json").exists() else "per_scene.json")))
++        for r in per:
++            if "proxy_contact" in r:
++                r["clean_proxy"] = bool(r["goal_c4"] and not r["proxy_contact"] and not r["failed"])
++        args = json.load(open(d / "summary.json"))["args"]
++        sp = "oracle" if args["mode"] == "oracle" else f"{args['speed']:.2f}"
++        runs.setdefault(sp, []).append({r["scene"]: r for r in per})
++    arms[name] = runs
++c4 = Path(a.c4)
++bank = {r["source"]["cos"]["scene"]: r["scene_id"] for r in json.load(open(c4 / "bank_test_packed/addition.json"))["scenes"]}
++C4 = {}
++for k, d in {"plan_off": "fix_none_cos", "c3_c2plan": "c3s0_planC2_cos", "c3_oracle": "c3s0_oracle_cos", "v7r": "v7r_cos"}.items():
++    C4[k] = {f"{json.load(open(f))['operator_speed']:.2f}": json.load(open(f))["per_scene"] for f in sorted((c4 / "evals" / d).glob("speed_*.json"))}
++C4KEY = {"clean_c4": "clean", "contact": "contact", "hand_contact": "hands", "failed": "fall"}
++
++ref_runs = arms[a.ref]
++scenes = sorted(set.intersection(*[set(r) for rs in ref_runs.values() for r in rs]))
++
++
++def e5_vals(name, key, speed=None):
++    runs = arms[name]
++    sps = [speed] if speed and speed in runs else sorted(runs)
++    return np.array([np.mean([float(r[s][key]) for sp in sps for r in runs[sp]]) for s in scenes])
++
++
++def c4_vals(name, key, speed=None):
++    sps = [speed] if speed else sorted(C4[name])
++    return np.array([np.mean([float(C4[name][sp][bank[s]][C4KEY[key]]) for sp in sps]) for s in scenes])
++
++
++out = dict(n=len(scenes), arms={}, paired={})
++for name in arms:
++    d = {k: round(float(e5_vals(name, k).mean()), 3) for k in KEYS}
++    d["by_speed"] = {sp: round(float(e5_vals(name, "clean_c4", sp).mean()), 3) for sp in arms[name]}
++    out["arms"][name] = d
++for name in C4:
++    if all(bank.get(s) in C4[name][sp] for sp in C4[name] for s in scenes):
++        d = {k: round(float(c4_vals(name, k).mean()), 3) for k in C4KEY}
++        d["by_speed"] = {sp: round(float(c4_vals(name, "clean_c4", sp).mean()), 3) for sp in C4[name]}
++        out["arms"]["C4_" + name] = d
++r = e5_vals(a.ref, a.key)
++for name in arms:
++    if name == a.ref:
++        continue
++    diff = r - e5_vals(name, a.key)
++    out["paired"][f"{a.ref} - {name}"] = dict(clean_pp=round(100 * float(diff.mean()), 1), ci95_pp=[round(100 * x, 1) for x in boot(diff)])
++for name in C4:
++    if "C4_" + name not in out["arms"]:
++        continue
++    diff = r - c4_vals(name, "clean_c4")
++    res = dict(clean_pp=round(100 * float(diff.mean()), 1), ci95_pp=[round(100 * x, 1) for x in boot(diff)])
++    for sp in sorted(C4[name]):
++        if sp in ref_runs:
++            dsp = e5_vals(a.ref, a.key, sp) - c4_vals(name, "clean_c4", sp)
++            res[f"speed_{sp}"] = dict(clean_pp=round(100 * float(dsp.mean()), 1), ci95_pp=[round(100 * x, 1) for x in boot(dsp)])
++    dc = e5_vals(a.ref, "contact") - c4_vals(name, "contact")
++    res["contact_pp"] = round(100 * float(dc.mean()), 1); res["contact_ci95_pp"] = [round(100 * x, 1) for x in boot(dc)]
++    out["paired"][f"{a.ref} - C4_{name}"] = res
++fams = sorted({ref_runs[next(iter(ref_runs))][0][s]["family"] for s in scenes})
++out["by_family_clean"] = {}
++for f in fams:
++    idx = np.array([ref_runs[next(iter(ref_runs))][0][s]["family"] == f for s in scenes])
++    row = dict(n=int(idx.sum()))
++    for name in arms:
++        row[name] = round(float(e5_vals(name, "clean_c4")[idx].mean()), 3)
++    for name in ("plan_off", "c3_c2plan"):
++        if "C4_" + name in out["arms"]:
++            row["C4_" + name] = round(float(c4_vals(name, "clean_c4")[idx].mean()), 3)
++    out["by_family_clean"][f] = row
++json.dump(out, open(a.out, "w"), indent=1)
++print(json.dumps(out, indent=1))
+diff --git a/tools/e5_debug.py b/tools/e5_debug.py
+new file mode 100644
+index 0000000..53f5cd0
+--- /dev/null
++++ b/tools/e5_debug.py
+@@ -0,0 +1,167 @@
++"""E5 smoke diagnostics (no simulator): open-loop planner on the human reference's states of the smoke scenes.
++(1) grid check: my GPU box-SDF grid vs cos_planner_data.box_sdf (numpy), and the body-sphere grid clearance of the human's own
++    2 s chunks (should be >= 0: M clears every box by >= 5 cm);
++(2) chosen-chunk clearance / all-4-collide rate with goal = reference chunk end (C2 protocol) vs chord look-ahead goals;
++(3) RTC: guidance toward a previous chunk (the human chunk started 0.5 s earlier): prefix deviation and clearance, on vs off.
++
++  PYTHONPATH=src:$CAT python tools/e5_debug.py --scenes val20.jsonl --planner planner.pt
++"""
++import argparse
++import json
++import math
++import os
++import sys
++import types
++
++import numpy as np
++
++ap = argparse.ArgumentParser()
++ap.add_argument("--scenes", required=True); ap.add_argument("--planner", required=True)
++ap.add_argument("--train_xml", default="/l/users/artem.voronov/rss_exp/e5/g1_training.xml")
++ap.add_argument("--cat_root", default=os.path.expanduser("~/Click-and-Traverse-Mjlab"))
++ap.add_argument("--cfg", type=float, default=2.0); ap.add_argument("--ode_steps", type=int, default=6)
++ap.add_argument("--beta", type=float, default=5.0)
++a = ap.parse_args()
++sys.path[:0] = [a.cat_root, os.path.join(a.cat_root, "scripts")]
++_xml = open(a.train_xml).read()
++_stub = types.ModuleType("cat_mjlab.model"); _stub.assemble_training_xml = lambda *x, **k: _xml
++sys.modules["cat_mjlab.model"] = _stub
++import mujoco  # noqa: E402
++import torch  # noqa: E402
++from cat_mjlab.planner.data import FRAME_DIM, GOAL_DIM, H, STATE_DIM, features  # noqa: E402
++from cat_mjlab.planner.grid import NX, NY, NZ, cell_centres, quantize, to_world, wrap, dequantize  # noqa: E402
++from cat_mjlab.planner.metrics import ChunkScorer  # noqa: E402
++from cat_mjlab.planner.model import FlowPlanner, Normalizer  # noqa: E402
++from cat_mjlab.planner.online import heading_offsets  # noqa: E402
++
++dev = "cuda:0"
++model = mujoco.MjModel.from_xml_string(_xml)
++scorer = ChunkScorer(model, dev)
++pk = torch.load(a.planner, map_location="cpu", weights_only=True)
++planner = FlowPlanner(**pk["config"]).to(dev).eval(); planner.load_state_dict(pk["model"])
++for p in planner.parameters():
++    p.requires_grad_(False)
++norm = Normalizer(np.zeros((2, STATE_DIM)), np.zeros((2, GOAL_DIM)), np.zeros((2, H, FRAME_DIM))).to(dev); norm.load_state_dict(pk["norm"])
++gen = torch.Generator(device=dev).manual_seed(0)
++local = cell_centres(dev).reshape(1, -1, 3)
++
++
++def qvel_of(q):
++    v = np.zeros((len(q), model.nv))
++    for t in range(len(q) - 1):
++        mujoco.mj_differentiatePos(model, v[t], 0.02, q[t], q[t + 1])
++    v[-1] = v[-2]; v[1:-1] = 0.5 * (v[1:-1] + v[:-2])
++    return v
++
++
++def sdf_t(points, boxes):
++    d = torch.full(points.shape[:-1], 10.0, device=dev)
++    for b in boxes:
++        c = torch.tensor(b["center"], device=dev, dtype=torch.float32); h = torch.tensor(b["half"], device=dev, dtype=torch.float32)
++        y = float(b.get("yaw", 0.0)); p = points - c
++        lx = math.cos(y) * p[..., 0] + math.sin(y) * p[..., 1]; ly = -math.sin(y) * p[..., 0] + math.cos(y) * p[..., 1]
++        q = torch.stack((lx, ly, p[..., 2]), -1).abs() - h
++        d = torch.minimum(d, q.clamp_min(0).norm(dim=-1) + q.amax(-1).clamp_max(0))
++    return d
++
++
++def vel(x, t, st, gl, tok, null):
++    v = planner(x, t, st, gl, tok)
++    if null is not None:
++        v0 = planner(x, t, st, gl, null); v = v0 + a.cfg * (v - v0)
++    return v.float()
++
++
++def sample(state, goal, grid, Y=None, W=None):
++    m, k = goal.shape[:2]
++    st = norm.norm("state", state).repeat_interleave(k, 0); gl = norm.norm("goal", goal.reshape(m * k, GOAL_DIM))
++    with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
++        tok = planner.scene_tokens(grid, torch.ones(m, dtype=torch.bool, device=dev)).repeat_interleave(k, 0)
++        null = planner.scene_tokens(None, torch.zeros(m * k, dtype=torch.bool, device=dev)) if a.cfg != 1 else None
++    x = torch.randn((m * k, H, FRAME_DIM), device=dev, generator=gen)
++    n = a.ode_steps
++    for i in range(n):
++        t = i / n; tt = torch.full((m * k,), t, device=dev)
++        if Y is None:
++            with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
++                v = vel(x, tt, st, gl, tok, null)
++        else:
++            xg = x.detach().requires_grad_(True)
++            with torch.enable_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
++                v = vel(xg, tt, st, gl, tok, null); x1 = xg + (1 - t) * v
++                err = ((Y - x1.float()) * W[..., None]).detach()
++                g, = torch.autograd.grad(x1.float(), xg, grad_outputs=err)
++            r2 = (1 - t) ** 2 / (t ** 2 + (1 - t) ** 2); wgt = a.beta if t == 0 else min(a.beta, (1 - t) / (t * r2))
++            v = v.detach() + wgt * g.float()
++        x = (x + v / n).detach()
++    return norm.denorm("chunk", x.float()).reshape(m, k, H, FRAME_DIM)
++
++
++from cos_planner_data import box_sdf as box_sdf_np  # noqa: E402
++
++rows = [json.loads(l) for l in open(a.scenes) if l.strip()]
++R = dict(ref_clear=[], grid_maxdiff=[], goal_ref=[], goal_v015=[], goal_v030=[], rtc_on=[], rtc_off=[])
++offs = torch.tensor(heading_offsets(4), device=dev)
++n_ov = 15
++wm = torch.tensor([1.0] + [((n_ov - i) / n_ov) * (math.exp((n_ov - i) / n_ov) - 1) / (math.e - 1) for i in range(1, n_ov)] + [0.0] * (H - n_ov), device=dev)
++for r in rows:
++    s = next(json.loads(l) for l in open(os.path.join(r["folder"], "scenes.jsonl")) if json.loads(l)["scene"] == r["scene"])
++    M = np.load(os.path.join(r["folder"], "motions", f"{s['window']}.npz"))["M"].astype(np.float64)
++    T = len(M)
++    t0s = np.arange(25, T - 101, 25)
++    if len(t0s) == 0:
++        continue
++    qv = qvel_of(M)
++    qt = torch.as_tensor(M[:, None], dtype=torch.float64); vt = torch.as_tensor(qv[:, None], dtype=torch.float64)
++    st = np.stack((t0s, np.zeros(len(t0s), int)), 1)
++    state, chunk, goal, origin, yaw = (x.to(dev) for x in features(qt, vt, st))
++    pts = to_world(local.expand(len(t0s), -1, -1), origin, yaw)
++    grid = quantize(sdf_t(pts, s["boxes"])).reshape(len(t0s), NX, NY, NZ)
++    gnp = quantize(torch.as_tensor(box_sdf_np(pts[0].double().cpu().numpy(), s["boxes"]), dtype=torch.float32)).reshape(NX, NY, NZ)
++    R["grid_maxdiff"].append(float((dequantize(grid[0].cpu()) - dequantize(gnp)).abs().max()))
++    sc = scorer.score(chunk[:, None], grid, goal); R["ref_clear"] += sc["min_clear"][:, 0].tolist()
++    # goals
++    gx, gy = M[-1, 0], M[-1, 1]; L = math.hypot(gx, gy); u = np.array([gx, gy]) / L; cy = math.atan2(u[1], u[0])
++    for name, g in (("goal_ref", goal),) + tuple((f"goal_v{int(v * 100):03d}", None) for v in (0.15, 0.30)):
++        if g is None:
++            v = float(name[-3:]) / 100
++            s_ = np.clip(origin.double().cpu().numpy() @ u, 0, L)
++            P = np.outer(np.minimum(s_ + v * 2.0, L), u)
++            d = torch.as_tensor(P, device=dev, dtype=torch.float32) - origin
++            c0, s0 = yaw.cos(), yaw.sin()
++            end = torch.stack((c0 * d[:, 0] + s0 * d[:, 1], -s0 * d[:, 0] + c0 * d[:, 1]), -1)
++            hd = wrap(cy - yaw)
++            g = torch.stack((end[:, 0], end[:, 1], hd.sin(), hd.cos(), end.norm(dim=-1) / 2.0), -1)
++        G4 = g[:, None].repeat(1, 4, 1)
++        h = torch.atan2(G4[..., 2], G4[..., 3]) + offs[None]
++        G4[..., 2], G4[..., 3] = h.sin(), h.cos()
++        ch = sample(state, G4, grid)
++        scs = scorer.score(ch, grid, G4[:, 0])
++        best = (scs["min_clear"].clamp(max=0.10) - 0.02 * offs.sin().abs()[None]).argmax(-1)
++        R[name] += list(zip(scs["min_clear"][torch.arange(len(best)), best].tolist(), (scs["min_clear"] < 0).all(-1).tolist()))
++    # RTC: previous chunk = the human chunk started 0.5 s earlier (same frame convention), guidance on its overlap
++    if len(t0s) > 1:
++        prev_st = np.stack((t0s[1:] - 25, np.zeros(len(t0s) - 1, int)), 1)
++        _, pch, _, porig, pyaw = (x.to(dev) for x in features(qt, vt, prev_st))
++        # previous chunk frames at times 0.5 + 0.1 j (j = 1 .. 15) -> new frame index j-1; world, then new chunk frame
++        cp, sp = pyaw.cos()[:, None], pyaw.sin()[:, None]
++        wx = porig[:, None, 0] + cp * pch[..., 0] - sp * pch[..., 1]; wy = porig[:, None, 1] + sp * pch[..., 0] + cp * pch[..., 1]
++        o2, y2 = origin[1:], yaw[1:]; c2, s2 = y2.cos()[:, None], y2.sin()[:, None]
++        lx = c2 * (wx - o2[:, None, 0]) + s2 * (wy - o2[:, None, 1]); ly = -s2 * (wx - o2[:, None, 0]) + c2 * (wy - o2[:, None, 1])
++        old = torch.cat((lx[..., None], ly[..., None], pch[..., 2:3], wrap(pyaw[:, None] + pch[..., 3] - y2[:, None])[..., None], pch[..., 4:]), -1)
++        Y = torch.zeros(len(o2), H, FRAME_DIM, device=dev); Y[:, :15] = old[:, 5:20]
++        Yn = norm.norm("chunk", Y).repeat_interleave(4, 0); Wm = wm[None].expand(len(o2) * 4, H)
++        G4 = goal[1:, None].repeat(1, 4, 1)
++        for name, kw in (("rtc_off", {}), ("rtc_on", dict(Y=Yn, W=Wm))):
++            ch = sample(state[1:], G4, grid[1:], **kw)
++            dev_pre = (ch[:, :, :5, :2] - Y[:, None, :5, :2]).norm(dim=-1).mean(-1)      # first 0.5 s, cm-level path deviation
++            scs = scorer.score(ch, grid[1:], G4[:, 0])
++            R[name] += list(zip(dev_pre.mean(-1).tolist(), scs["min_clear"].amax(-1).tolist(), (scs["min_clear"] < 0).float().mean(-1).tolist()))
++out = {}
++rc = np.array(R["ref_clear"]); out["ref_chunk_grid_clear"] = dict(n=len(rc), below0=round(float((rc < 0).mean()), 3), p5=round(float(np.percentile(rc, 5)), 3), p50=round(float(np.median(rc)), 3))
++out["grid_vs_numpy_maxdiff_m"] = round(max(R["grid_maxdiff"]), 4)
++for k in ("goal_ref", "goal_v015", "goal_v030"):
++    x = np.array(R[k]); out[k] = dict(n=len(x), chosen_below0=round(float((x[:, 0] < 0).mean()), 3), all4_below0=round(float(x[:, 1].mean()), 3), chosen_p50=round(float(np.median(x[:, 0])), 3))
++for k in ("rtc_off", "rtc_on"):
++    x = np.array(R[k]); out[k] = dict(n=len(x), prefix_dev_cm=round(100 * float(np.median(x[:, 0])), 1), best_clear_p50=round(float(np.median(x[:, 1])), 3), sample_collide=round(float(x[:, 2].mean()), 3))
++print(json.dumps(out, indent=1))
+diff --git a/tools/e5_failcause.py b/tools/e5_failcause.py
+new file mode 100644
+index 0000000..7379c41
+--- /dev/null
++++ b/tools/e5_failcause.py
+@@ -0,0 +1,103 @@
++"""E5 W3 (exploratory): per-scene failure causes for chosen families from e5_closed_loop.py runs.
++
++Per scene and run: outcome (clean / contact / failure / timeout), first-contact body region + box role/kind (exact 35-primitive
++proxy at the first simulator-contact step), progress along the chord and distance to the goal at the episode end, share of replans
++with all 4 samples colliding while the pelvis is within 0.5 m of the main box footprint, and the main box geometry (bottom/top,
++whether the geodesic guide treats it as blocking: overlaps 0.35-1.0 m).
++
++  PYTHONPATH=src:$CAT python tools/e5_failcause.py --scenes test200.jsonl --families high_step,detour --runs DIR1,DIR2 --out f.json
++"""
++import argparse
++import collections
++import json
++import math
++import os
++import sys
++import types
++from pathlib import Path
++
++import numpy as np
++
++ap = argparse.ArgumentParser()
++ap.add_argument("--scenes", required=True); ap.add_argument("--families", required=True); ap.add_argument("--runs", required=True)
++ap.add_argument("--out", required=True)
++ap.add_argument("--train_xml", default="/l/users/artem.voronov/rss_exp/e5/g1_training.xml")
++ap.add_argument("--cat_root", default=os.path.expanduser("~/Click-and-Traverse-Mjlab"))
++a = ap.parse_args()
++sys.path.insert(0, a.cat_root)
++_xml = open(a.train_xml).read()
++_stub = types.ModuleType("cat_mjlab.model"); _stub.assemble_training_xml = lambda *x, **k: _xml
++sys.modules["cat_mjlab.model"] = _stub
++import mujoco  # noqa: E402
++from cat_mjlab.collision import REGIONS  # noqa: E402
++from cat_mjlab.cos.synth import Body  # noqa: E402
++from cat_mjlab.exact_geometry import ExactGeometry  # noqa: E402
++
++G = ExactGeometry(model=mujoco.MjModel.from_xml_string(_xml))
++fams = set(a.families.split(","))
++rows = [json.loads(l) for l in open(a.scenes) if l.strip()]
++info = {}
++for r in rows:
++    s = next(json.loads(l) for l in open(Path(r["folder"]) / "scenes.jsonl") if json.loads(l)["scene"] == r["scene"])
++    M = np.load(Path(r["folder"]) / "motions" / f"{s['window']}.npz")["M"]
++    info[r["scene"]] = dict(boxes=s["boxes"], goal=M[-1, :2], start=M[0, :2], kinds=s.get("kinds"), family=r["family"])
++
++
++def foot_dist(xy, b):
++    c, h, y = np.asarray(b["center"]), np.asarray(b["half"]), float(b.get("yaw", 0.0))
++    d = xy - c[:2]; lx = math.cos(y) * d[0] + math.sin(y) * d[1]; ly = -math.sin(y) * d[0] + math.cos(y) * d[1]
++    return math.hypot(max(abs(lx) - h[0], 0), max(abs(ly) - h[1], 0))
++
++
++out, agg = {}, collections.defaultdict(collections.Counter)
++for run in a.runs.split(","):
++    run = Path(run)
++    per = json.load(open(run / "per_scene.json")); R = np.load(run / "rollouts.npz"); q = R["qpos"]
++    rp = np.load(run / "replans.npz") if (run / "replans.npz").exists() else None
++    for k, r in enumerate(per):
++        sc = r["scene"]; I = info[sc]
++        if I["family"] not in fams:
++            continue
++        main = [b for b in I["boxes"] if b.get("role") == "main"]
++        d = dict(run=run.name)
++        end = r["steps"] - 1
++        L = float(np.linalg.norm(I["goal"] - I["start"])); u = (I["goal"] - I["start"]) / max(L, 1e-6)
++        d["progress"] = round(float(np.clip((q[end, k, :2] - I["start"]) @ u / L, 0, 1.5)), 2)
++        d["dist_goal_m"] = round(float(np.linalg.norm(q[end, k, :2] - I["goal"])), 2)
++        if r["clean_c4"]:
++            d["outcome"] = "clean"
++        elif r["failed"]:
++            d["outcome"] = "failure"
++        elif r["contact"]:
++            d["outcome"] = "contact"
++        else:
++            d["outcome"] = "timeout"
++        if r["contact"]:
++            st = r["first_contact_step"]
++            b = Body(G, q[st:st + 1, k].astype(np.float64))
++            v, prim = b.sep(I["boxes"])                                 # [1, B]
++            j = int(np.argmin(v[0])); p = int(prim[0, j])
++            d["contact_region"] = REGIONS[int(G.region_of_shape[p])]; d["contact_shape"] = G.shape_names[p]
++            d["contact_box"] = f"{I['boxes'][j].get('role')}:{I['boxes'][j].get('kind', '')}"; d["contact_sep_cm"] = round(100 * float(v[0, j]), 1)
++            d["contact_t_s"] = round(st * 0.02, 2)
++        if rp is not None and main:
++            steps, clear, act = rp["step"], rp["clear"][:, k], rp["active"][:, k]
++            near = np.array([min(foot_dist(q[min(s_, len(q) - 1), k, :2], m) for m in main) < 0.5 for s_ in steps])
++            sel = near & act
++            d["near_replans"] = int(sel.sum())
++            d["near_all4_collide"] = round(float((clear[sel] < 0).all(-1).mean()), 2) if sel.any() else None
++        out.setdefault(sc, dict(family=I["family"], kinds=I["kinds"],
++                                main=[dict(kind=m.get("kind"), bottom=round(m["center"][2] - m["half"][2], 2),
++                                           top=round(m["center"][2] + m["half"][2], 2),
++                                           blocking=bool(m["center"][2] - m["half"][2] < 1.0 and m["center"][2] + m["half"][2] > 0.35))
++                                      for m in main], runs=[]))["runs"].append(d)
++        agg[I["family"] + ":outcome"][d["outcome"]] += 1
++        if "contact_region" in d:
++            agg[I["family"] + ":contact_region"][d["contact_region"]] += 1
++            agg[I["family"] + ":contact_box"][d["contact_box"].split(":")[0]] += 1
++json.dump(dict(scenes=out, aggregate={k: dict(v) for k, v in agg.items()}), open(a.out, "w"), indent=1)
++for k, v in sorted(agg.items()):
++    print(k, dict(v))
++for sc, o in out.items():
++    print(o["family"], sc[:48], o["main"], " | ".join(f"{d['outcome']}{'/' + d['contact_region'] + '@' + d['contact_box'] if 'contact_region' in d else ''}"
++                                                   f" p{d['progress']} g{d['dist_goal_m']} n4c{d.get('near_all4_collide')}" for d in o["runs"]))
+diff --git a/tools/e5_family.py b/tools/e5_family.py
+new file mode 100644
+index 0000000..21b79ea
+--- /dev/null
++++ b/tools/e5_family.py
+@@ -0,0 +1,35 @@
++"""E5 W9 item 2: per-family table, an E5 loop (several run dirs, pooled per scene) vs a C4 arm (Konstantin's per-scene results).
++  python tools/e5_family.py --runs DIR1,DIR2,... --c4 /.../c4 [--arm fix_none_cos] --out family.json"""
++import argparse, json
++from pathlib import Path
++import numpy as np
++
++ap = argparse.ArgumentParser(); ap.add_argument("--runs", required=True); ap.add_argument("--c4", required=True)
++ap.add_argument("--arm", default="fix_none_cos"); ap.add_argument("--out", required=True)
++a = ap.parse_args()
++runs = [{r["scene"]: r for r in json.load(open(Path(d) / "per_scene_scored.json"))} for d in a.runs.split(",")]
++scenes = sorted(set.intersection(*[set(r) for r in runs]))
++c4 = Path(a.c4)
++bank = {r["source"]["cos"]["scene"]: r["scene_id"] for r in json.load(open(c4 / "bank_test_packed/addition.json"))["scenes"]}
++C4 = [json.load(open(f))["per_scene"] for f in sorted((c4 / "evals" / a.arm).glob("speed_*.json"))]
++e5 = lambda s, k: float(np.mean([float(r[s][k]) for r in runs]))  # noqa: E731
++c4v = lambda s, k: float(np.mean([float(p[bank[s]][k]) for p in C4]))  # noqa: E731
++rng = np.random.default_rng(0)
++out = {}
++fams = sorted({runs[0][s]["family"] for s in scenes}) + ["all"]
++for f in fams:
++    ss = [s for s in scenes if f == "all" or runs[0][s]["family"] == f]
++    loop = {k: np.array([e5(s, k) for s in ss]) for k in ("clean_c4", "contact", "hand_contact", "failed", "timeout_no_goal")}
++    base = {k: np.array([c4v(s, k) for s in ss]) for k in ("clean", "contact", "hands", "fall", "refused")}
++    d = loop["clean_c4"] - base["clean"]
++    bs = [d[rng.integers(0, len(d), len(d))].mean() for _ in range(4000)]
++    out[f] = dict(n=len(ss), loop={k: round(100 * float(v.mean()), 1) for k, v in loop.items()},
++                  plan_off={k: round(100 * float(v.mean()), 1) for k, v in base.items()},
++                  diff_pp=round(100 * float(d.mean()), 1), ci95_pp=[round(100 * float(np.percentile(bs, q)), 1) for q in (2.5, 97.5)])
++json.dump(out, open(a.out, "w"), indent=1)
++print("| Family | n | Loop C4-clean | Plan-off clean | Loop - plan-off (pp) [95 % CI] | Loop contact | Plan-off contact | Loop hand | Plan-off hand | Loop failure | Plan-off fall | Loop time-out | Plan-off refused |")
++print("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
++for f, o in out.items():
++    L, B = o["loop"], o["plan_off"]
++    print(f"| {f} | {o['n']} | {L['clean_c4']} | {B['clean']} | {o['diff_pp']:+.1f} [{o['ci95_pp'][0]:+.1f}, {o['ci95_pp'][1]:+.1f}] | {L['contact']} | {B['contact']} | "
++          f"{L['hand_contact']} | {B['hands']} | {L['failed']} | {B['fall']} | {L['timeout_no_goal']} | {B['refused']} |")
+diff --git a/tools/e5_merge.py b/tools/e5_merge.py
+new file mode 100644
+index 0000000..0bee17f
+--- /dev/null
++++ b/tools/e5_merge.py
+@@ -0,0 +1,32 @@
++"""Merge e5_closed_loop.py part runs (--offset/--limit over the same scene list, same settings) into one run directory.
++  python tools/e5_merge.py --out DIR PART1 PART2 ...   (parts in scene order)"""
++import argparse, json, os
++import numpy as np
++ap = argparse.ArgumentParser(); ap.add_argument("--out", required=True); ap.add_argument("parts", nargs="+"); a = ap.parse_args()
++os.makedirs(a.out, exist_ok=True)
++per, R, P, S = [], [], [], []
++for d in a.parts:
++    per += json.load(open(os.path.join(d, "per_scene.json")))
++    R.append(np.load(os.path.join(d, "rollouts.npz")))
++    S.append(json.load(open(os.path.join(d, "summary.json"))))
++    if os.path.exists(os.path.join(d, "replans.npz")):
++        P.append(np.load(os.path.join(d, "replans.npz")))
++T = max(r["qpos"].shape[0] for r in R)
++pad = lambda x: np.concatenate([x, np.repeat(x[-1:], T - len(x), 0)]) if len(x) < T else x  # noqa: E731
++padb = lambda x: np.concatenate([x, np.zeros((T - len(x),) + x.shape[1:], bool)]) if len(x) < T else x  # noqa: E731
++np.savez_compressed(os.path.join(a.out, "rollouts.npz"), qpos=np.concatenate([pad(r["qpos"]) for r in R], 1),
++                    alive=np.concatenate([padb(r["alive"]) for r in R], 1), ref_root=np.concatenate([pad(r["ref_root"]) for r in R], 1),
++                    body_err=np.concatenate([pad(r["body_err"]) for r in R], 1), scenes=np.concatenate([r["scenes"] for r in R]))
++if P:
++    n = min(len(p["step"]) for p in P)
++    np.savez_compressed(os.path.join(a.out, "replans.npz"), step=P[0]["step"][:n], **{k: np.concatenate([p[k][:n] for p in P], 1) for k in ("P", "s", "best", "clear", "active")})
++json.dump(per, open(os.path.join(a.out, "per_scene.json"), "w"), indent=1)
++summ = {k: round(float(np.mean([r[k] for r in per])), 4) for k in ("clean_c4", "goal_c4", "contact", "hand_contact", "failed", "fall")}
++summ.update(n=len(per), wall_s=sum(s["wall_s"] for s in S), args=dict(S[0]["args"], offset=0, limit=0), parts=a.parts)
++pl = [s["planner"] for s in S if s.get("planner")]
++if pl:
++    w = np.array([p["replans"] for p in pl], float)
++    summ["planner"] = dict(replans=int(w.sum()), all_samples_collide=round(float(np.average([p["all_samples_collide"] for p in pl], weights=w)), 4),
++                           plan_ms_median=round(float(np.median([p["plan_ms_median"] for p in pl])), 1), note="merged parts")
++json.dump(summ, open(os.path.join(a.out, "summary.json"), "w"), indent=1)
++print(json.dumps({k: v for k, v in summ.items() if k not in ("args", "parts")}))
+diff --git a/tools/e5_rows.py b/tools/e5_rows.py
+new file mode 100644
+index 0000000..c71d1ae
+--- /dev/null
++++ b/tools/e5_rows.py
+@@ -0,0 +1,15 @@
++"""Markdown rows (mean of runs = speeds x seeds) from E5 run directories: python e5_rows.py 'label=dirA,dirB' ..."""
++import json, sys
++import numpy as np
++E = "/l/users/artem.voronov/rss_exp/e5/"
++for spec in sys.argv[1:]:
++    label, dirs = spec.split("=", 1)
++    T = [json.load(open(E + d + "/table.json")) for d in dirs.split(",")]
++    S = [json.load(open(E + d + "/summary.json")) for d in dirs.split(",")]
++    m = lambda k: 100 * np.mean([t["all"][k] for t in T])  # noqa: E731
++    sp = {}
++    for t, s in zip(T, S):
++        sp.setdefault(f"{s['args']['speed']:.2f}", []).append(t["all"]["clean_c4"])
++    a4 = np.mean([s["planner"]["all_samples_collide"] for s in S if s.get("planner")]) * 100
++    print(f"| {label} | {m('clean_c4'):.1f} | {100*np.mean(sp.get('0.15', [np.nan])):.1f} | {100*np.mean(sp.get('0.30', [np.nan])):.1f} | "
++          f"{m('goal_c4'):.1f} | {m('contact'):.1f} | {m('hand_contact'):.1f} | {m('failed'):.1f} | {a4:.1f} |")
+diff --git a/tools/e5_score.py b/tools/e5_score.py
+new file mode 100644
+index 0000000..d31270d
+--- /dev/null
++++ b/tools/e5_score.py
+@@ -0,0 +1,83 @@
++"""E5 scorer: exact-geometry clearance (35-primitive proxy, our 34.4 kg model, as cos_bm_b3_clearance.py) of e5_closed_loop.py
++rollouts up to the episode end (goal step, failure or 20 s), plus the per-family table with Wilson CIs.
++
++  PYTHONPATH=src:$CAT python tools/e5_score.py --run DIR --scenes test200.jsonl [--train_xml g1_training.xml]
++"""
++import argparse
++import json
++import math
++import os
++import sys
++import types
++from pathlib import Path
++
++import numpy as np
++
++ap = argparse.ArgumentParser()
++ap.add_argument("--run", required=True)
++ap.add_argument("--scenes", required=True)
++ap.add_argument("--train_xml", default="/l/users/artem.voronov/rss_exp/e5/g1_training.xml")
++ap.add_argument("--cat_root", default=os.path.expanduser("~/Click-and-Traverse-Mjlab"))
++a = ap.parse_args()
++sys.path.insert(0, a.cat_root)
++_xml = open(a.train_xml).read()
++_stub = types.ModuleType("cat_mjlab.model"); _stub.assemble_training_xml = lambda *x, **k: _xml
++sys.modules["cat_mjlab.model"] = _stub
++import mujoco  # noqa: E402
++import torch  # noqa: E402
++from cat_mjlab.cos.synth import Body  # noqa: E402
++from cat_mjlab.exact_geometry import ExactGeometry  # noqa: E402
++
++
++def wilson(k, n, z=1.96):
++    if n == 0:
++        return [None, None]
++    p = k / n; d = 1 + z * z / n; c = p + z * z / (2 * n); h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
++    return [round((c - h) / d, 3), round((c + h) / d, 3)]
++
++
++G = ExactGeometry(model=mujoco.MjModel.from_xml_string(_xml)); hands = G.hand_shapes.tolist()
++run = Path(a.run); per = json.load(open(run / "per_scene.json")); R = np.load(run / "rollouts.npz")
++rows = {json.loads(l)["scene"]: json.loads(l) for l in open(a.scenes) if l.strip()}
++boxes = {}
++for folder in {r["folder"] for r in rows.values()}:
++    for l in open(Path(folder) / "scenes.jsonl"):
++        s = json.loads(l)
++        if s["scene"] in rows:
++            boxes[s["scene"]] = s["boxes"]
++q = R["qpos"]
++for k, r in enumerate(per):
++    end = r["steps"]
++    qk = q[:end, k].astype(np.float64)
++    b = Body(G, qk)
++    v, _ = b.sep(boxes[r["scene"]]); vh, _ = b.sep(boxes[r["scene"]], shapes=hands)
++    r["min_clear_m"] = float(v.min()); r["min_hand_clear_m"] = float(vh.min()); r["proxy_contact"] = bool(v.min() < 0)
++    r["contact_free"] = not r["contact"]
++    r["timeout_no_goal"] = bool(not r["failed"] and not r["goal_c4"])
++json.dump(per, open(run / "per_scene_scored.json", "w"), indent=1)
++keys = ("clean_c4", "contact_free", "goal_c4", "contact", "hand_contact", "failed", "fall", "timeout_no_goal", "proxy_contact",
++        "contact_any")
++
++
++def block(rr):
++    n = len(rr); d = dict(n=n, **{k: round(float(np.mean([x[k] for x in rr])), 3) for k in keys})
++    d["clean_c4_ci95"] = wilson(sum(x["clean_c4"] for x in rr), n)
++    d["median_min_clear_cm"] = round(100 * float(np.median([x["min_clear_m"] for x in rr])), 1)
++    d["median_min_hand_clear_cm"] = round(100 * float(np.median([x["min_hand_clear_m"] for x in rr])), 1)
++    tg = [x["time_to_goal_s"] for x in rr if x["clean_c4"]]
++    d["median_time_to_goal_clean_s"] = round(float(np.median(tg)), 2) if tg else None
++    d["median_pelvis_ref_err_cm"] = round(100 * float(np.median([x["pelvis_ref_err_med_m"] for x in rr])), 1)
++    d["median_body_err_cm"] = round(100 * float(np.median([x["body_err_med_m"] for x in rr])), 1)
++    return d
++
++
++out = {"all": block(per)}
++for f in sorted({r["family"] for r in per}):
++    out[f] = block([r for r in per if r["family"] == f])
++summ = json.load(open(run / "summary.json"))
++out["_planner"] = summ.get("planner"); out["_args"] = summ.get("args")
++json.dump(out, open(run / "table.json", "w"), indent=1)
++print("all", json.dumps(out["all"]))
++for f in sorted({r["family"] for r in per}):
++    print(f, json.dumps({k: out[f][k] for k in ("n", "clean_c4", "goal_c4", "contact", "failed")}))
++print("planner", json.dumps(out["_planner"]))
+diff --git a/tools/e5_sets.py b/tools/e5_sets.py
+new file mode 100644
+index 0000000..3e0ed76
+--- /dev/null
++++ b/tools/e5_sets.py
+@@ -0,0 +1,72 @@
++"""E5 wave 2 scene sets (rules pre-registered in LOG.md before any run on them).
++
++val_r.jsonl : val-take scenes with the test-200 rules (verified, SONIC-tracked and clear, chord <= 2.5 m), at most 2 per window (seed 0).
++testB.jsonl : test-take scenes with the same rules that are NOT in test-200; one random scene per window (seed 1) over all such
++              windows, then 200 drawn with C1's quota rule (25 per family; short families give all; the rest round-robin from
++              the largest families).
++
++  python tools/e5_sets.py --cos /l/.../cos --out DIR
++"""
++import argparse
++import collections
++import hashlib
++import json
++import random
++import re
++from pathlib import Path
++
++ap = argparse.ArgumentParser(); ap.add_argument("--cos", required=True); ap.add_argument("--out", required=True)
++a = ap.parse_args()
++cos, out = Path(a.cos), Path(a.out)
++
++
++def split_of(clip):
++    take = re.sub(r"(__r\d+)$", "", clip)
++    h = int(hashlib.sha1(take.encode()).hexdigest(), 16) % 100
++    return ("test" if h < 10 else ("val" if h < 15 else "train")), take
++
++
++t200 = {json.loads(l)["scene"] for l in open(cos / "splits_v2/test200.jsonl") if l.strip()}
++cand = {"val": [], "test": []}
++for folder in json.load(open(cos / "scenes_v2/manifest.json"))["scene_folders"]:
++    for l in open(Path(folder) / "scenes.jsonl"):
++        s = json.loads(l)
++        sp, take = split_of(s["clip"])
++        if sp not in cand or s["scene"] in t200:
++            continue
++        if s.get("verified") and s.get("tracked") and s.get("tracked_clear") is not None and s["tracked_clear"] >= 0 \
++                and s["chord"]["length"] <= 2.5:
++            cand[sp].append(dict(scene=s["scene"], window=s["window"], take=take, family=s["family"], source=s["source"], folder=folder))
++
++# val-R: at most 2 per window
++rng = random.Random(0); v = sorted(cand["val"], key=lambda c: c["scene"]); rng.shuffle(v)
++per_w, val_r = collections.Counter(), []
++for c in v:
++    if per_w[c["window"]] < 2:
++        val_r.append(c); per_w[c["window"]] += 1
++# test-B: one per window, then the quota draw
++rng = random.Random(1); t = sorted(cand["test"], key=lambda c: c["scene"]); rng.shuffle(t)
++seen, one = set(), []
++for c in t:
++    if c["window"] not in seen:
++        one.append(c); seen.add(c["window"])
++by = collections.defaultdict(list)
++for c in one:
++    by[c["family"]].append(c)
++fams = sorted(by, key=lambda f: -len(by[f]))
++pick = {f: by[f][:25] for f in fams}
++left = 200 - sum(len(x) for x in pick.values())
++while left > 0:
++    progressed = False
++    for f in fams:
++        if left > 0 and len(pick[f]) < len(by[f]):
++            pick[f].append(by[f][len(pick[f])]); left -= 1; progressed = True
++    if not progressed:
++        break
++testB = [c for f in fams for c in pick[f]]
++out.mkdir(parents=True, exist_ok=True)
++for name, rows in (("val_r", val_r), ("testB", testB)):
++    with open(out / f"{name}.jsonl", "w") as fo:
++        for c in rows:
++            fo.write(json.dumps(c) + "\n")
++    print(name, len(rows), "windows", len({c["window"] for c in rows}), dict(collections.Counter(c["family"] for c in rows)))
+diff --git a/tools/e5_val_scenes.py b/tools/e5_val_scenes.py
+new file mode 100644
+index 0000000..f2a4648
+--- /dev/null
++++ b/tools/e5_val_scenes.py
+@@ -0,0 +1,48 @@
++"""E5 smoke set: 20 COS scenes from VAL takes, with the test-200 rules (cos_splits.py): verified, SONIC-tracked and clear
++(tracked_clear >= 0), chord <= 2.5 m, one scene per window, families round-robin (seed 0).
++
++  python tools/e5_val_scenes.py --manifest /l/.../cos/scenes_v2/manifest.json --out val20.jsonl [--n 20]
++"""
++import argparse
++import collections
++import hashlib
++import json
++import random
++import re
++from pathlib import Path
++
++ap = argparse.ArgumentParser(); ap.add_argument("--manifest", required=True); ap.add_argument("--out", required=True)
++ap.add_argument("--n", type=int, default=20); ap.add_argument("--seed", type=int, default=0)
++a = ap.parse_args()
++
++
++def split_of(clip):
++    take = re.sub(r"(__r\d+)$", "", clip)
++    h = int(hashlib.sha1(take.encode()).hexdigest(), 16) % 100
++    return "test" if h < 10 else ("val" if h < 15 else "train"), take
++
++
++cand = collections.defaultdict(list)
++for folder in json.load(open(a.manifest))["scene_folders"]:
++    for l in open(Path(folder) / "scenes.jsonl"):
++        s = json.loads(l)
++        sp, take = split_of(s["clip"])
++        if sp == "val" and s.get("verified") and s.get("tracked") and s.get("tracked_clear") is not None \
++                and s["tracked_clear"] >= 0 and s["chord"]["length"] <= 2.5:
++            cand[s["family"]].append(dict(scene=s["scene"], window=s["window"], take=take, family=s["family"],
++                                          source=s["source"], folder=folder))
++rng = random.Random(a.seed)
++for f in cand:
++    rng.shuffle(cand[f])
++fams = sorted(cand, key=lambda f: -len(cand[f]))
++used, pick = set(), []
++while len(pick) < a.n and any(cand[f] for f in fams):
++    for f in fams:
++        while cand[f] and cand[f][0]["window"] in used:
++            cand[f].pop(0)
++        if cand[f] and len(pick) < a.n:
++            c = cand[f].pop(0); used.add(c["window"]); pick.append(c)
++with open(a.out, "w") as fo:
++    for c in pick:
++        fo.write(json.dumps(c) + "\n")
++print(collections.Counter(c["family"] for c in pick))
+diff --git a/tools/e5_w9_analyze.py b/tools/e5_w9_analyze.py
+new file mode 100644
+index 0000000..535ce0d
+--- /dev/null
++++ b/tools/e5_w9_analyze.py
+@@ -0,0 +1,92 @@
++"""E5 W9: pooled closed-loop H1 analysis in the unified robot (pre-registered in LOG.md).
++Runs are named w9_<set>_<planner>_t<tracker>_v<speed>_s<sampling> under OUT. Per arm and scene: the mean over every listed run;
++paired scene bootstrap (4,000) of COS - W\\S and COS - no-CF; per-seed spread = the same differences per (tracker, sampling) pair
++and per training-seed pairing.
++  python tools/e5_w9_analyze.py --out_dir OUT --set test200 [--extra name=planner,planner ...] --json res.json
++"""
++import argparse, itertools, json
++from pathlib import Path
++import numpy as np
++
++ap = argparse.ArgumentParser(); ap.add_argument("--out_dir", required=True); ap.add_argument("--set", required=True)
++ap.add_argument("--json", required=True); ap.add_argument("--extra", action="append", default=[])
++ap.add_argument("--tracker", default="0,1,2"); ap.add_argument("--sampling", default="7,8")
++a = ap.parse_args()
++O = Path(a.out_dir); T = a.tracker.split(","); SS = a.sampling.split(","); V = ("0.15", "0.30")
++ARMS = {"COS": ["c2", "e1_cos_s1"], "W\\S": ["e1_ws_s0", "e1_ws_s1"], "no-CF": ["e1_nocf_s0", "e1_nocf_s1"],
++        "C2 alone": ["c2"], "planner v1": ["v1"]}
++for e in a.extra:
++    n, p = e.split("="); ARMS[n] = p.split(",")
++cache = {}
++
++
++def load(pl, t, v, s):
++    k = (pl, t, v, s)
++    if k not in cache:
++        f = O / f"w9_{a.set}_{pl}_t{t}_v{v}_s{s}" / "per_scene_scored.json"
++        cache[k] = {r["scene"]: r for r in json.load(open(f))} if f.exists() else None
++    return cache[k]
++
++
++def arm_runs(arm, t=None, s=None, pls=None):
++    out = []
++    for pl in (pls or ARMS[arm]):
++        for tt in ([t] if t else T):
++            for v in V:
++                for ss in ([s] if s else SS):
++                    r = load(pl, tt, v, ss)
++                    if r is not None:
++                        out.append(r)
++    return out
++
++
++ref = arm_runs("COS")
++scenes = sorted(set.intersection(*[set(r) for r in ref]))
++fam = {s: ref[0][s]["family"] for s in scenes}
++
++
++def per_scene(runs, key="clean_c4"):
++    return np.array([np.mean([float(r[s][key]) for r in runs]) for s in scenes])
++
++
++def boot(d, rng=np.random.default_rng(0)):
++    m = d[rng.integers(0, len(d), (4000, len(d)))].mean(1)
++    return [round(100 * float(np.percentile(m, 2.5)), 1), round(100 * float(np.percentile(m, 97.5)), 1)]
++
++
++res = dict(set=a.set, n_scenes=len(scenes), arms={}, paired={}, spread={})
++vals = {}
++for arm in ARMS:
++    runs = arm_runs(arm)
++    if not runs:
++        continue
++    vals[arm] = per_scene(runs)
++    res["arms"][arm] = dict(n_runs=len(runs), clean=round(100 * float(vals[arm].mean()), 1),
++                            contact=round(100 * float(per_scene(runs, "contact").mean()), 1),
++                            hand=round(100 * float(per_scene(runs, "hand_contact").mean()), 1),
++                            failed=round(100 * float(per_scene(runs, "failed").mean()), 1),
++                            by_family={f: round(100 * float(vals[arm][[fam[s] == f for s in scenes]].mean()), 1) for f in sorted(set(fam.values()))})
++for other in [k for k in vals if k != "COS"]:
++    d = vals["COS"] - vals[other]
++    res["paired"][f"COS - {other}"] = dict(pp=round(100 * float(d.mean()), 1), ci95=boot(d))
++for other in ("W\\S", "no-CF"):
++    if other not in vals:
++        continue
++    sp = {}
++    for t, s in itertools.product(T, SS):
++        c, o = arm_runs("COS", t, s), arm_runs(other, t, s)
++        if c and o:
++            sp[f"t{t}_s{s}"] = round(100 * float((per_scene(c) - per_scene(o)).mean()), 1)
++    for i, j in itertools.product((0, 1), (0, 1)):
++        c, o = arm_runs("COS", pls=[ARMS["COS"][i]]), arm_runs(other, pls=[ARMS[other][j]])
++        if c and o:
++            sp[f"train_cos{i}_vs_{j}"] = round(100 * float((per_scene(c) - per_scene(o)).mean()), 1)
++    res["spread"][f"COS - {other}"] = sp
++json.dump(res, open(a.json, "w"), indent=1)
++print(json.dumps({k: res[k] for k in ("set", "n_scenes")}), "| runs:", {k: v["n_runs"] for k, v in res["arms"].items()})
++for k, v in res["arms"].items():
++    print(f"  {k:12s} clean {v['clean']:5.1f} contact {v['contact']:5.1f} hand {v['hand']:5.1f} failed {v['failed']:4.1f} fam {v['by_family']}")
++for k, v in res["paired"].items():
++    print(f"  {k:22s} {v['pp']:+.1f} {v['ci95']}")
++for k, v in res["spread"].items():
++    print(f"  spread {k}: {v}")
+-- 
+2.43.0
+
+
+From a25b82132721b79fc7dcd8ec9a9c7095e5863746 Mon Sep 17 00:00:00 2001
+From: cos-e5v <noreply@example.com>
+Date: Wed, 2 Dec 2026 18:19:30 +0400
+Subject: [PATCH 2/3] e5_closed_loop --save_plans (plans.npz for videos; off =
+ unchanged), e5_merge merges plans.npz, e5v cluster runner
+
+---
+ e5v/e5v_env.sh          | 15 ++++++++++
+ e5v/e5v_loop.sbatch     | 15 ++++++++++
+ e5v/e5v_run.sh          | 22 ++++++++++++++
+ e5v/e5v_smoke.sbatch    | 10 +++++++
+ e5v/e5v_smoke.sh        | 20 +++++++++++++
+ tools/e5_closed_loop.py | 63 ++++++++++++++++++++++++++++++++++++++++-
+ tools/e5_merge.py       | 13 +++++++++
+ 7 files changed, 157 insertions(+), 1 deletion(-)
+ create mode 100755 e5v/e5v_env.sh
+ create mode 100644 e5v/e5v_loop.sbatch
+ create mode 100755 e5v/e5v_run.sh
+ create mode 100644 e5v/e5v_smoke.sbatch
+ create mode 100755 e5v/e5v_smoke.sh
+
+diff --git a/e5v/e5v_env.sh b/e5v/e5v_env.sh
+new file mode 100755
+index 0000000..4fba9de
+--- /dev/null
++++ b/e5v/e5v_env.sh
+@@ -0,0 +1,15 @@
++# E5 system-video harness on the cluster (source me). Mirrors the W10 server env (e5_server_env.sh): same BM_* flags as the
++# unified tracker's training (bm_env.txt), cluster copies of the unified XML (mesh paths fixed) and the proxy proposal.
++export E5V=/l/users/konstantin.smirnov/cos/e5_videos
++export E5V_CODE=${E5V_CODE:-$HOME/blinkmimic_e5v}           # ~/blinkmimic worktree, branch e5-videos (rss-e5 patch + save_plans)
++export CAT_ROOT=${CAT_ROOT:-$HOME/cat_worktrees/cos_9c1edb0} # cat_mjlab identical to d02d7fe (E5's read-only CAT modules)
++export PY=/l/users/konstantin.smirnov/cos/tracker/venv/bin/python
++export XML=$E5V/assets/g1_training_cluster.xml
++export OMP_NUM_THREADS=${OMP_NUM_THREADS:-8} MKL_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8
++export TMPDIR=$E5V/tmp XDG_CACHE_HOME=$E5V/cache WARP_CACHE_PATH=$E5V/cache/warp CUDA_CACHE_PATH=$E5V/cache/nv \
++       TORCHINDUCTOR_CACHE_DIR=$E5V/cache/inductor TRITON_CACHE_DIR=$E5V/cache/triton MPLCONFIGDIR=$E5V/cache/mpl \
++       PYTHONDONTWRITEBYTECODE=1 WANDB_MODE=disabled PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
++export BM_MOTION_GLOB="*.npz" BM_ANCHOR_OBS=1 BM_ROOT_POS_STD=0.1
++export BM_UNIFIED=1 BM_UNIFIED_XML=$XML BM_UNIFIED_PROXY=$E5V/assets/proposal.json
++export PYTHONPATH=$E5V_CODE/src
++mkdir -p $TMPDIR $XDG_CACHE_HOME $WARP_CACHE_PATH $CUDA_CACHE_PATH $E5V/logs $E5V/out
+diff --git a/e5v/e5v_loop.sbatch b/e5v/e5v_loop.sbatch
+new file mode 100644
+index 0000000..81ada98
+--- /dev/null
++++ b/e5v/e5v_loop.sbatch
+@@ -0,0 +1,15 @@
++#!/bin/bash
++# Closed-loop runs (one or more, sequential): RUNS="NAME|PLANNER|TRACKER|SPEED|SEED|SCENES|extra args;..." sbatch --export=ALL hpc/e5v_loop.sbatch
++#SBATCH --job-name=e5v_loop
++#SBATCH --output=/l/users/konstantin.smirnov/cos/e5_videos/logs/%x_%j.out
++#SBATCH --partition=ws-ia
++#SBATCH --cpus-per-task=12
++#SBATCH --mem=54000M
++#SBATCH --gres=gpu:1
++#SBATCH --time=8:00:00
++export PATH=/usr/local/bin:/usr/bin:/bin
++H=${E5V_HPC:-$HOME/blinkmimic_e5v/e5v}
++nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv,noheader
++IFS=';' read -ra R <<< "${RUNS:?}"
++for r in "${R[@]}"; do IFS='|' read -r n p c v s sc x <<< "$r"; bash $H/e5v_run.sh "$n" "$p" "$c" "$v" "$s" "$sc" $x; done
++echo "== e5v_loop done $(date -Is)"
+diff --git a/e5v/e5v_run.sh b/e5v/e5v_run.sh
+new file mode 100755
+index 0000000..6074cce
+--- /dev/null
++++ b/e5v/e5v_run.sh
+@@ -0,0 +1,22 @@
++#!/bin/bash
++# One closed-loop run + scoring (W10 loop by default). usage: e5v_run.sh NAME PLANNER_PT TRACKER_CKPT SPEED SEED SCENES_JSONL [extra args]
++# env: PARTS (default 1; >1 = scene slices merged by e5_merge.py), LOOP (default = W10 flags). Outputs $E5V/out/NAME/.
++set -uo pipefail
++source "$(dirname "$0")/e5v_env.sh"
++NAME=$1; PP=$2; CK=$3; SPD=$4; SEED=$5; S=$6; shift 6
++O=$E5V/out/$NAME; mkdir -p $O; PARTS=${PARTS:-1}
++LOOP=${LOOP:---mode planner --rtc 1 --dt 1.0 --guide geodesic --geo_inflate 0.25 --score_batch 8000}
++COMMON="--train_xml $XML --cat_root $CAT_ROOT"
++cd $E5V_CODE
++echo "== $NAME planner=$PP tracker=$CK speed=$SPD seed=$SEED scenes=$S parts=$PARTS loop=[$LOOP] extra=[$*] code=$(git rev-parse --short HEAD) $(hostname) $(date -Is)"
++run() { $PY -u tools/e5_closed_loop.py $CK --scenes $S --planner $PP $LOOP --speed $SPD --seed $SEED $COMMON "$@" 2>&1 \
++          | grep -v "^Module\|^Warp\|took\|nefc overflow\|Warning" | tail -n 30; }
++if [ ! -s $O/per_scene.json ]; then
++  if [ "$PARTS" -le 1 ]; then run --out $O "$@"
++  else N=$(grep -c . $S); STEP=$(( (N + PARTS - 1) / PARTS )); LIST=""
++    for k in $(seq 0 $((PARTS - 1))); do run --out $O/p$k --offset $((k * STEP)) --limit $STEP "$@"; LIST="$LIST $O/p$k"; done
++    [ -s $O/p$((PARTS - 1))/per_scene.json ] && $PY tools/e5_merge.py --out $O $LIST | tail -n 1
++  fi
++fi
++[ -s $O/per_scene.json ] && [ ! -s $O/table.json ] && $PY tools/e5_score.py --run $O --scenes $S $COMMON 2>&1 | grep -v "^Module\|^Warp\|took" | tail -n 20
++echo "== done $NAME $(date -Is)"
+diff --git a/e5v/e5v_smoke.sbatch b/e5v/e5v_smoke.sbatch
+new file mode 100644
+index 0000000..78f46e2
+--- /dev/null
++++ b/e5v/e5v_smoke.sbatch
+@@ -0,0 +1,10 @@
++#!/bin/bash
++#SBATCH --job-name=e5v_smoke
++#SBATCH --output=/l/users/konstantin.smirnov/cos/e5_videos/logs/%x_%j.out
++#SBATCH --partition=ws-ia
++#SBATCH --cpus-per-task=8
++#SBATCH --mem=40000M
++#SBATCH --gres=gpu:1
++#SBATCH --time=1:00:00
++export PATH=/usr/local/bin:/usr/bin:/bin
++bash $HOME/blinkmimic_e5v/e5v/e5v_smoke.sh
+diff --git a/e5v/e5v_smoke.sh b/e5v/e5v_smoke.sh
+new file mode 100755
+index 0000000..2cc572b
+--- /dev/null
++++ b/e5v/e5v_smoke.sh
+@@ -0,0 +1,20 @@
++#!/bin/bash
++# Smoke: 4 scenes x 4 s with and without --save_plans; outputs must match exactly (flag off = unchanged behaviour).
++source "$(dirname "$0")/e5v_env.sh"
++cd $E5V_CODE; S=/l/users/konstantin.smirnov/cos/splits_v2/test200.jsonl
++PP=/l/users/artem.voronov/rss_exp/e1/train_lf/cosC_s0/train/planner.pt; CK=/l/users/artem.voronov/rss_exp/e5/tracker/unified_s0/ckpt_007000.pt
++A="--mode planner --rtc 1 --dt 1.0 --guide geodesic --geo_inflate 0.25 --score_batch 8000 --speed 0.30 --seed 7 --limit 4 --offset 40 --episode_s 4"
++for v in off on; do rm -rf $E5V/out/smoke_$v
++  $PY -u tools/e5_closed_loop.py $CK --scenes $S --planner $PP $A --train_xml $XML --cat_root $CAT_ROOT --out $E5V/out/smoke_$v \
++    $([ $v = on ] && echo --save_plans) 2>&1 | grep -v "^Module\|^Warp\|took\|nefc overflow\|Warning" | tail -n 8; done
++$PY - <<PYEOF
++import numpy as np, json
++d = "$E5V/out/smoke_"
++for f in ("rollouts.npz", "replans.npz"):
++    a, b = np.load(d + "off/" + f), np.load(d + "on/" + f)
++    print(f, all(np.array_equal(a[k], b[k]) for k in a.files), sorted(a.files) == sorted(b.files))
++print("per_scene", json.load(open(d + "off/per_scene.json")) == json.load(open(d + "on/per_scene.json")))
++sa, sb = json.load(open(d + "off/summary.json")), json.load(open(d + "on/summary.json"))
++print("summary keys equal except wall_s", {k: v for k, v in sa.items() if k != "wall_s"} == {k: v for k, v in sb.items() if k != "wall_s"}, "args off has save_plans:", "save_plans" in sa["args"])
++p = np.load(d + "on/plans.npz"); print({k: (p[k].shape, str(p[k].dtype)) for k in p.files})
++PYEOF
+diff --git a/tools/e5_closed_loop.py b/tools/e5_closed_loop.py
+index ef328d3..d77b30d 100644
+--- a/tools/e5_closed_loop.py
++++ b/tools/e5_closed_loop.py
+@@ -62,6 +62,10 @@ parser.add_argument("--robot_mass", choices=("bm", "34kg", "training_raw"), defa
+ parser.add_argument("--guide", choices=("chord", "geodesic"), default="chord",
+                     help="local-goal path: the start->goal chord, or a 2D geodesic around walking-blocking boxes (no human route)")
+ parser.add_argument("--geo_inflate", type=float, default=0.12, help="geodesic guide: blocked within this distance of a box footprint (m)")
++parser.add_argument("--save_plans", action="store_true",
++                    help="also write plans.npz (for videos): per replan all K sampled chunks as world-frame qpos keyframes, the "
++                         "chosen index, sample clearances and scores, the look-ahead point; per scene the guide polyline; per step "
++                         "the touched box. Off: outputs and RNG use are unchanged")
+ args = parser.parse_args()
+ 
+ # cat_mjlab modules (planner, grid, exact geometry) without cat_ppo: cat_mjlab.model is replaced by a stub that serves the
+@@ -342,6 +346,27 @@ def geodesic_goal(origin, dist):
+     hd = torch.where(ahead.norm(dim=-1) > 1e-6, torch.atan2(ahead[:, 1], ahead[:, 0]), chord_yaw)
+     return pos, hd
+ 
++def guide_polylines():
++    """--save_plans: per scene the guide path from the start (steepest descent over the geodesic grid, or the chord)."""
++    out = []
++    if args.guide != "geodesic":
++        return [np.stack((start_xy[k].cpu().numpy(), goal_xy[k].cpu().numpy())) for k in range(C)]
++    succ, xy, desc = geo_succ.cpu().numpy(), geo_xy.cpu().numpy(), geo_desc.cpu().numpy()
++    for k in range(C):
++        x0, y0, nx, ny, off = desc[k, 0], desc[k, 1], int(desc[k, 2]), int(desc[k, 3]), int(desc[k, 4])
++        sx, sy = scenes[k]["qpos"][0, :2]
++        cur = off + min(max(int((sx - x0) // 0.05), 0), nx - 1) * ny + min(max(int((sy - y0) // 0.05), 0), ny - 1)
++        pts = [(sx, sy)]
++        for _ in range(4000):
++            pts.append(tuple(xy[cur])); nxt = int(succ[cur])
++            if nxt == cur:
++                break
++            cur = nxt
++        pts.append(tuple(scenes[k]["qpos"][-1, :2]))
++        out.append(np.asarray(pts, np.float32))
++    return out
++
++
+ if args.mode == "planner":
+     pk = torch.load(args.planner, map_location="cpu", weights_only=True)
+     planner = FlowPlanner(**pk["config"]).to(dev).eval()
+@@ -483,6 +508,7 @@ def to_feat(qpos):
+ 
+ 
+ log_replans = []
++log_plans = []                              # --save_plans only
+ stats_acc = dict(replans=0, all_collide=0, chosen_clear=[], plan_ms=[])
+ 
+ 
+@@ -584,6 +610,18 @@ def replan(fcur, active):
+     log_replans.append(dict(step=int(k_local[0]), P=(P).cpu().numpy().astype(np.float32), s=s.cpu().numpy().astype(np.float32),
+                             best=best.cpu().numpy().astype(np.int8), clear=sc["min_clear"].cpu().numpy().astype(np.float32),
+                             active=act.cpu().numpy()))
++    if args.save_plans:                     # all K samples as world-frame (chord-frame, unshifted) qpos keyframes 0.1 .. 2.0 s
++        cx, sx = c0[:, None, None], s0[:, None, None]
++        axy = origin[:, None, None] + torch.stack((cx * chunks[..., 0] - sx * chunks[..., 1],
++                                                   sx * chunks[..., 0] + cx * chunks[..., 1]), -1)        # [C, K, H, 2]
++        aq = quat_from_euler(chunks[..., 4], chunks[..., 5], yaw0[:, None, None] + chunks[..., 3])
++        kq = torch.cat((axy, chunks[..., 2:3], aq, chunks[..., 6:]), -1)                                 # [C, K, H, 36]
++        wk = torch.cat((curq[:, None], newq[:, UP - 1::UP]), 1).clone()       # written reference keyframes 0 .. 2.0 s
++        wk[..., :2] -= shift_t[:, None]
++        log_plans.append(dict(kq=kq.cpu().numpy().astype(np.float32), score=score.cpu().numpy().astype(np.float32),
++                              gyaw=gyaw.cpu().numpy().astype(np.float32),
++                              origin=torch.cat((origin, yaw0[:, None]), -1).cpu().numpy().astype(np.float32),
++                              key=wk.cpu().numpy().astype(np.float32)))
+ 
+ 
+ # ------------------------------------------------------------------ rollout
+@@ -595,6 +633,11 @@ env.reset(clip_of, motion.clip_start[clip_of].clone())
+ Kf, Hh = a_["goal_frames"], a_["hist"]
+ hist = None
+ first_contact = torch.full((C,), -1, dtype=torch.long, device=dev)
++if args.save_plans:                         # per step: index (within its scene) of a box in contact with the robot, else -1
++    box_local = torch.full((mj.ngeom + 1,), -1, dtype=torch.long, device=dev)
++    for g in box_ids:
++        box_local[g] = int(mj.geom(g).name.split("_")[-1])
++    contact_box = np.full((T_EP, C), -1, np.int16)
+ first_hand = torch.full((C,), -1, dtype=torch.long, device=dev)
+ fail_step = torch.full((C,), -1, dtype=torch.long, device=dev)
+ fall_step = torch.full((C,), -1, dtype=torch.long, device=dev)
+@@ -642,6 +685,10 @@ with torch.no_grad():
+             hand_hit = hit & is_hand[other]
+             hand_w = torch.zeros(C, dtype=torch.bool, device=dev).index_put_((wid[hand_hit],), torch.ones_like(wid[hand_hit], dtype=torch.bool))
+             first_contact = torch.where(hit_w & (first_contact < 0) & ~env.failed_eval, torch.full_like(first_contact, step), first_contact)
++            if args.save_plans and bool(hit.any()):
++                cb = torch.full((C,), -1, dtype=torch.long, device=dev)
++                cb[wid[hit]] = box_local[torch.where(gb[:, 0], geom[:, 0], geom[:, 1])[hit].clamp(min=0)]
++                contact_box[step] = cb.cpu().numpy()
+             first_hand = torch.where(hand_w & (first_hand < 0) & ~env.failed_eval, torch.full_like(first_hand, step), first_hand)
+         # C4 goal test (our model's FK): pelvis and both ankle-roll bodies within 0.30 m xy of G
+         pel, _, feet = G.keypoints(qc)
+@@ -654,6 +701,8 @@ with torch.no_grad():
+                   f"contact {int((first_contact >= 0).sum())} {time.time() - t_start:.0f}s", flush=True)
+         if not bool(((~env.done_eval) & (goal_step < 0)).any()):
+             rec, rec_ref, body_err, alive_rec = rec[: step + 1], rec_ref[: step + 1], body_err[: step + 1], alive_rec[: step + 1]
++            if args.save_plans:
++                contact_box = contact_box[: step + 1]
+             break
+ 
+ os.makedirs(args.out, exist_ok=True)
+@@ -679,8 +728,20 @@ if log_replans:
+                         P=np.stack([r["P"] for r in log_replans]), s=np.stack([r["s"] for r in log_replans]),
+                         best=np.stack([r["best"] for r in log_replans]), clear=np.stack([r["clear"] for r in log_replans]),
+                         active=np.stack([r["active"] for r in log_replans]))
++if args.save_plans:
++    poly = guide_polylines()
++    pl = dict(goal_xy=goal_xy.cpu().numpy(), start_xy=start_xy.cpu().numpy(), contact_box=contact_box,
++              guide_xy=np.concatenate(poly), guide_off=np.cumsum([0] + [len(x) for x in poly]),
++              scenes=np.array([s["scene"] for s in scenes]), spacing=np.float32(args.spacing), control_dt=np.float32(CONTROL_DT))
++    if log_replans:
++        pl.update(step=np.array([r["step"] for r in log_replans]), P=np.stack([r["P"] for r in log_replans]),
++                  best=np.stack([r["best"] for r in log_replans]), clear=np.stack([r["clear"] for r in log_replans]),
++                  active=np.stack([r["active"] for r in log_replans]),
++                  **{k: np.stack([r[k] for r in log_plans]) for k in ("kq", "score", "gyaw", "origin", "key")})
++    np.savez_compressed(os.path.join(args.out, "plans.npz"), **pl)
+ summ = {k: round(float(np.mean([r[k] for r in res])), 4) for k in ("clean_c4", "goal_c4", "contact", "hand_contact", "failed", "fall")}
+-summ.update(n=C, wall_s=round(time.time() - t_start, 1), args=vars(args))
++summ.update(n=C, wall_s=round(time.time() - t_start, 1),
++            args={k: v for k, v in vars(args).items() if k != "save_plans" or v})   # flag off: summary unchanged
+ if stats_acc["replans"]:
+     cc = np.array(stats_acc["chosen_clear"])
+     summ["planner"] = dict(replans=stats_acc["replans"], all_samples_collide=round(stats_acc["all_collide"] / stats_acc["replans"], 4),
+diff --git a/tools/e5_merge.py b/tools/e5_merge.py
+index 0bee17f..be09c7c 100644
+--- a/tools/e5_merge.py
++++ b/tools/e5_merge.py
+@@ -20,6 +20,19 @@ np.savez_compressed(os.path.join(a.out, "rollouts.npz"), qpos=np.concatenate([pa
+ if P:
+     n = min(len(p["step"]) for p in P)
+     np.savez_compressed(os.path.join(a.out, "replans.npz"), step=P[0]["step"][:n], **{k: np.concatenate([p[k][:n] for p in P], 1) for k in ("P", "s", "best", "clear", "active")})
++if all(os.path.exists(os.path.join(d, "plans.npz")) for d in a.parts):          # --save_plans parts
++    Q = [np.load(os.path.join(d, "plans.npz")) for d in a.parts]
++    cb = [q["contact_box"] for q in Q]; Tq = max(len(x) for x in cb)
++    pl = dict(goal_xy=np.concatenate([q["goal_xy"] for q in Q]), start_xy=np.concatenate([q["start_xy"] for q in Q]),
++              scenes=np.concatenate([q["scenes"] for q in Q]), spacing=Q[0]["spacing"], control_dt=Q[0]["control_dt"],
++              contact_box=np.concatenate([np.concatenate([x, np.full((Tq - len(x),) + x.shape[1:], -1, x.dtype)]) for x in cb], 1),
++              guide_xy=np.concatenate([q["guide_xy"] for q in Q]),
++              guide_off=np.concatenate([[0]] + [q["guide_off"][1:] + sum(int(r["guide_off"][-1]) for r in Q[:i]) for i, q in enumerate(Q)]))
++    if "step" in Q[0]:
++        n = min(len(q["step"]) for q in Q)
++        pl.update(step=Q[0]["step"][:n], **{k: np.concatenate([q[k][:n] for q in Q], 1)
++                                            for k in ("P", "best", "clear", "active", "kq", "score", "gyaw", "origin", "key")})
++    np.savez_compressed(os.path.join(a.out, "plans.npz"), **pl)
+ json.dump(per, open(os.path.join(a.out, "per_scene.json"), "w"), indent=1)
+ summ = {k: round(float(np.mean([r[k] for r in per])), 4) for k in ("clean_c4", "goal_c4", "contact", "hand_contact", "failed", "fall")}
+ summ.update(n=len(per), wall_s=sum(s["wall_s"] for s in S), args=dict(S[0]["args"], offset=0, limit=0), parts=a.parts)
+-- 
+2.43.0
+
+
+From d1d341bcea02a7528e9d0d17d6d070f987836c7a Mon Sep 17 00:00:00 2001
+From: cos-e5v <noreply@example.com>
+Date: Wed, 2 Dec 2026 18:40:43 +0400
+Subject: [PATCH 3/3] e5v: system videos (tile clips, 4x4 family montage into
+ one MP4), runner, smoke
+
+---
+ e5v/e5v_render.sbatch |  24 ++++
+ e5v/e5v_smoke.sh      |  16 ++-
+ tools/e5v_montage.py  | 208 +++++++++++++++++++++++++++
+ tools/e5v_render.py   | 321 ++++++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 562 insertions(+), 7 deletions(-)
+ create mode 100644 e5v/e5v_render.sbatch
+ create mode 100644 tools/e5v_montage.py
+ create mode 100644 tools/e5v_render.py
+
+diff --git a/e5v/e5v_render.sbatch b/e5v/e5v_render.sbatch
+new file mode 100644
+index 0000000..d8d4aed
+--- /dev/null
++++ b/e5v/e5v_render.sbatch
+@@ -0,0 +1,24 @@
++#!/bin/bash
++# Render a --save_plans run: RUN=<out dir> SPEED=0.30 OUT=<clip dir> [TILE=1] [ONLY="ids"] [WORKERS=6]
++#   [MONTAGE=<final mp4> TABLE=<table.json> REF_TABLE=... REF_LABEL=... REF_NOTE=... NOTE=...] sbatch --export=ALL hpc/e5v_render.sbatch
++#SBATCH --job-name=e5v_render
++#SBATCH --output=/l/users/konstantin.smirnov/cos/e5_videos/logs/%x_%j.out
++#SBATCH --partition=ws-ia
++#SBATCH --cpus-per-task=12
++#SBATCH --mem=48000M
++#SBATCH --gres=gpu:1
++#SBATCH --time=4:00:00
++export PATH=/usr/local/bin:/usr/bin:/bin MUJOCO_GL=egl PYOPENGL_PLATFORM=egl
++source $HOME/blinkmimic_e5v/e5v/e5v_env.sh
++cd $E5V_CODE
++echo "== render RUN=$RUN OUT=$OUT TILE=${TILE:-0} $(hostname) $(date -Is)"
++if [ -z "${SKIP_CLIPS:-}" ]; then
++$PY -u tools/e5v_render.py --run "$RUN" --scenes ${SCENES:-/l/users/konstantin.smirnov/cos/splits_v2/test200.jsonl} --xml $XML \
++    --out "$OUT" --speed ${SPEED:?} --workers ${WORKERS:-6} ${TILE:+--tile} ${ONLY:+--only $ONLY} 2>&1 | grep -v "^Warp\|^Module" | tail -n 25
++fi
++if [ -n "${MONTAGE:-}" ]; then
++  $PY -u tools/e5v_montage.py --clips "$OUT" --table "${TABLE:?}" --out "$MONTAGE" --speed $SPEED ${REF_TABLE:+--ref-table $REF_TABLE} \
++      ${REF_LABEL:+--ref-label "$REF_LABEL"} ${REF_NOTE:+--ref-note "$REF_NOTE"} ${NOTE:+--note "$NOTE"} ${KEEP:+--keep $KEEP} 2>&1 | tail -n 30
++  ls -la "$MONTAGE"
++fi
++echo "== done $(date -Is)"
+diff --git a/e5v/e5v_smoke.sh b/e5v/e5v_smoke.sh
+index 2cc572b..c76fb0d 100755
+--- a/e5v/e5v_smoke.sh
++++ b/e5v/e5v_smoke.sh
+@@ -4,17 +4,19 @@ source "$(dirname "$0")/e5v_env.sh"
+ cd $E5V_CODE; S=/l/users/konstantin.smirnov/cos/splits_v2/test200.jsonl
+ PP=/l/users/artem.voronov/rss_exp/e1/train_lf/cosC_s0/train/planner.pt; CK=/l/users/artem.voronov/rss_exp/e5/tracker/unified_s0/ckpt_007000.pt
+ A="--mode planner --rtc 1 --dt 1.0 --guide geodesic --geo_inflate 0.25 --score_batch 8000 --speed 0.30 --seed 7 --limit 4 --offset 40 --episode_s 4"
+-for v in off on; do rm -rf $E5V/out/smoke_$v
++for v in off off2 on; do rm -rf $E5V/out/smoke_$v
+   $PY -u tools/e5_closed_loop.py $CK --scenes $S --planner $PP $A --train_xml $XML --cat_root $CAT_ROOT --out $E5V/out/smoke_$v \
+     $([ $v = on ] && echo --save_plans) 2>&1 | grep -v "^Module\|^Warp\|took\|nefc overflow\|Warning" | tail -n 8; done
+ $PY - <<PYEOF
+ import numpy as np, json
+ d = "$E5V/out/smoke_"
+-for f in ("rollouts.npz", "replans.npz"):
+-    a, b = np.load(d + "off/" + f), np.load(d + "on/" + f)
+-    print(f, all(np.array_equal(a[k], b[k]) for k in a.files), sorted(a.files) == sorted(b.files))
+-print("per_scene", json.load(open(d + "off/per_scene.json")) == json.load(open(d + "on/per_scene.json")))
+-sa, sb = json.load(open(d + "off/summary.json")), json.load(open(d + "on/summary.json"))
+-print("summary keys equal except wall_s", {k: v for k, v in sa.items() if k != "wall_s"} == {k: v for k, v in sb.items() if k != "wall_s"}, "args off has save_plans:", "save_plans" in sa["args"])
++for x, y in (("off", "off2"), ("off", "on"), ("off2", "on")):
++    for f in ("rollouts.npz", "replans.npz"):
++        a, b = np.load(d + x + "/" + f), np.load(d + y + "/" + f)
++        print(x, y, f, "equal", all(np.array_equal(a[k], b[k]) for k in a.files), "max|diff|",
++              {k: float(np.abs(a[k].astype(float) - b[k].astype(float)).max()) for k in a.files if a[k].dtype.kind in "fi" and a[k].shape == b[k].shape})
++    print(x, y, "per_scene equal", json.load(open(d + x + "/per_scene.json")) == json.load(open(d + y + "/per_scene.json")))
++    sa, sb = json.load(open(d + x + "/summary.json")), json.load(open(d + y + "/summary.json"))
++    print(x, y, "summary.args equal", sa["args"] == sb["args"] if y != "on" else {k: v for k, v in sb["args"].items() if k != "save_plans"} == sa["args"])
+ p = np.load(d + "on/plans.npz"); print({k: (p[k].shape, str(p[k].dtype)) for k in p.files})
+ PYEOF
+diff --git a/tools/e5v_montage.py b/tools/e5v_montage.py
+new file mode 100644
+index 0000000..b614e30
+--- /dev/null
++++ b/tools/e5v_montage.py
+@@ -0,0 +1,208 @@
++#!/usr/bin/env python3
++"""One video of a whole scene set: a title card with the run's numbers, then 4x4 pages of tile clips (e5v_render.py --tile)
++grouped by family (page title = family + page number; each tile labelled with its scene id and final outcome), concatenated
++into one 1920x1080 H.264 (yuv420p, faststart, 30 fps) MP4.
++
++  python tools/e5v_montage.py --clips VIDEOS/v0.30 --table OUT/NAME/table.json --out all.mp4 --speed 0.30 \
++      [--ref-table OUT/OTHER/table.json --ref-label "0.15 m/s"] [--title "..."] [--note "..."]
++"""
++import argparse
++import csv
++import json
++import os
++import shutil
++import subprocess
++import tempfile
++from pathlib import Path
++
++from PIL import Image, ImageDraw, ImageFont
++
++PW, PH, TOP, TW, TH, FPS = 1920, 1080, 60, 480, 255, 30
++OUT_RGB = {"CLEAN": (40, 170, 70), "CONTACT": (215, 40, 40), "TIMEOUT": (230, 140, 20), "FALL": (130, 60, 170)}
++
++
++def font(size, bold=False):
++    try:
++        return ImageFont.truetype("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf", size)
++    except OSError:
++        return ImageFont.load_default()
++
++
++def ffmpeg():
++    """imageio-ffmpeg's static 7.x first: the system ffmpeg on the cluster nodes segfaults on the 16-input xstack graph."""
++    try:
++        import imageio_ffmpeg
++        return imageio_ffmpeg.get_ffmpeg_exe()
++    except Exception:
++        return shutil.which("ffmpeg")
++
++
++ENC = ["-c:v", "libx264", "-preset", "medium", "-crf", "23", "-pix_fmt", "yuv420p", "-r", str(FPS), "-profile:v", "high",
++       "-g", str(2 * FPS), "-an"]
++
++
++def short_outcome(r):
++    c = r["outcome"]
++    if c == "CLEAN":
++        return f"CLEAN {float(r['time_to_goal_s']):.1f} s"
++    if c == "CONTACT":
++        return f"CONTACT {float(r['first_contact_s']):.1f} s" + (" (hand)" if "(hand)" in r["outcome_text"] else "")
++    return c
++
++
++def page_overlay(path, title, legend, tiles):
++    img = Image.new("RGBA", (PW, PH), (0, 0, 0, 0)); d = ImageDraw.Draw(img)
++    d.rectangle((0, 0, PW, TOP), fill=(20, 22, 28, 255))
++    d.text((14, 6), title, font=font(24, True), fill=(255, 255, 255))
++    d.text((14, 36), legend, font=font(15), fill=(255, 235, 180))
++    fs, fb = font(14), font(15, True)
++    for i, r in enumerate(tiles):
++        x, y = (i % 4) * TW, TOP + (i // 4) * TH
++        d.rectangle((x, y, x + TW - 1, y + TH - 1), outline=(30, 30, 30, 255), width=1)
++        if r is None:
++            continue
++        sy = y + TH - 22
++        d.rectangle((x + 1, sy, x + TW - 2, y + TH - 2), fill=(0, 0, 0, 175))
++        d.text((x + 6, sy + 3), r["scene"][:46], font=fs, fill=(235, 235, 235))
++        lab = short_outcome(r); bw = d.textbbox((0, 0), lab, font=fb)[2]
++        d.rectangle((x + TW - bw - 14, sy + 1, x + TW - 3, y + TH - 3), fill=OUT_RGB[r["outcome"]] + (255,))
++        d.text((x + TW - bw - 8, sy + 2), lab, font=fb, fill=(255, 255, 255))
++    img.save(path)
++
++
++def page_video(clips_dir, tiles, overlay, out, tmp):
++    durs = [float(r["duration_s"]) for r in tiles if r is not None]
++    D = max(durs)
++    cmd = [ffmpeg(), "-hide_banner", "-loglevel", "error", "-y"]
++    for r in tiles:
++        if r is not None:
++            cmd += ["-threads", "1", "-i", str(Path(clips_dir) / r["clip"])]
++    cmd += ["-loop", "1", "-i", str(overlay)]
++    fl, labels, n_in = [], [], 0
++    for i, r in enumerate(tiles):
++        if r is None:
++            fl.append(f"color=c=0x2a2a2e:s={TW}x{TH}:r={FPS}:d={D:.3f}[v{i}]")
++        else:
++            fl.append(f"[{n_in}:v]scale={TW}:{TH}:flags=area,fps={FPS},tpad=stop_mode=clone:stop_duration={D + 1:.3f},"
++                      f"trim=duration={D:.3f},setpts=PTS-STARTPTS[v{i}]")
++            n_in += 1
++        labels.append(f"[v{i}]")
++    layout = "|".join(f"{(i % 4) * TW}_{(i // 4) * TH}" for i in range(16))
++    fl.append("".join(labels) + f"xstack=inputs=16:layout={layout}[g]")
++    fl.append(f"[g]pad={PW}:{PH}:0:{TOP}:color=0x14161c[p]")
++    fl.append(f"[p][{n_in}:v]overlay=0:0:shortest=1,format=yuv420p[o]")
++    cmd += ["-filter_complex_threads", "4", "-filter_complex", ";".join(fl), "-map", "[o]", "-t", f"{D:.3f}"] + ENC \
++        + ["-threads", "6", str(out)]
++    subprocess.run(cmd, check=True)
++    return D
++
++
++def card_video(png, secs, out):
++    subprocess.run([ffmpeg(), "-hide_banner", "-loglevel", "error", "-y", "-loop", "1", "-framerate", str(FPS), "-i", str(png),
++                    "-t", f"{secs}", "-vf", "format=yuv420p"] + ENC + [str(out)], check=True)
++
++
++def wrap(d, text, fnt, width=1740):
++    words, lines, cur = text.split(), [], ""
++    for w in words:
++        t = (cur + " " + w).strip()
++        if d.textlength(t, font=fnt) > width and cur:
++            lines.append(cur); cur = w
++        else:
++            cur = t
++    return lines + ([cur] if cur else [])
++
++
++def pct(x):
++    return f"{100 * x:.1f}"
++
++
++def title_card(path, a, tab, ref, fam_order):
++    img = Image.new("RGB", (PW, PH), (20, 22, 28)); d = ImageDraw.Draw(img)
++    y = 70
++    d.text((90, y), a.title, font=font(46, True), fill=(255, 255, 255)); y += 80
++    for para in a.note.split("|"):
++        for line in wrap(d, para.strip(), font(24)):
++            d.text((90, y), line, font=font(24), fill=(210, 215, 225)); y += 34
++    y += 30
++    al = tab["all"]; ci = al["clean_c4_ci95"]
++    d.text((90, y), f"This video: {a.speed:.2f} m/s, {al['n']} scenes.   C4-clean {pct(al['clean_c4'])} % "
++                    f"[{pct(ci[0])}, {pct(ci[1])}]", font=font(30, True), fill=(255, 235, 170)); y += 46
++    d.text((90, y), f"goal {pct(al['goal_c4'])} %   contact {pct(al['contact'])} %   hand contact {pct(al['hand_contact'])} %   "
++                    f"fall / tracker failure {pct(al['failed'])} %   timeout {pct(al['timeout_no_goal'])} %", font=font(26),
++           fill=(255, 235, 170)); y += 46
++    if ref is not None:
++        r = ref["all"]; c2 = r["clean_c4_ci95"]
++        d.text((90, y), f"Same system at {a.ref_label}: C4-clean {pct(r['clean_c4'])} % [{pct(c2[0])}, {pct(c2[1])}]   goal "
++                        f"{pct(r['goal_c4'])} %   contact {pct(r['contact'])} %", font=font(24), fill=(210, 215, 225)); y += 40
++    if a.ref_note:
++        for line in wrap(d, a.ref_note, font(24)):
++            d.text((90, y), line, font=font(24), fill=(210, 215, 225)); y += 36
++    y += 24
++    d.text((90, y), "Per family (this video):", font=font(24, True), fill=(255, 255, 255)); y += 40
++    for f in fam_order:
++        if f not in tab:
++            continue
++        b = tab[f]
++        d.text((120, y), f"{f:<12s}", font=font(24), fill=(255, 255, 255))
++        d.text((380, y), f"n = {b['n']:3d}    clean {pct(b['clean_c4']):>5s} %    contact {pct(b['contact']):>5s} %    "
++                         f"goal {pct(b['goal_c4']):>5s} %    fall {pct(b['failed']):>5s} %", font=font(24), fill=(220, 225, 235))
++        y += 36
++    y += 30
++    for line in ("Each page: 16 scenes of one family, real time. Tile label: scene id and final outcome (time of goal / first contact).",
++                 "green: chosen 2 s plan, ghost = its end pose   thin lines: the other 3 samples (red = predicted collision)",
++                 "blue: geodesic guide   yellow: look-ahead point   green disc: goal (0.30 m)   grey: pelvis trail   red box: touched"):
++        d.text((90, y), line, font=font(22), fill=(255, 235, 180)); y += 34
++    img.save(path)
++
++
++def main():
++    ap = argparse.ArgumentParser()
++    ap.add_argument("--clips", required=True); ap.add_argument("--table", required=True); ap.add_argument("--out", required=True)
++    ap.add_argument("--speed", type=float, required=True)
++    ap.add_argument("--ref-table"); ap.add_argument("--ref-label", default="")
++    ap.add_argument("--ref-note", default="")
++    ap.add_argument("--title", default="Closed-loop planner + tracker on 200 unseen COS test scenes")
++    ap.add_argument("--note", default="")
++    ap.add_argument("--card-s", type=float, default=8.0)
++    ap.add_argument("--keep", help="also keep the page videos here")
++    a = ap.parse_args()
++    rows = list(csv.DictReader(open(Path(a.clips) / "index.csv")))
++    tab = json.load(open(a.table)); ref = json.load(open(a.ref_table)) if a.ref_table else None
++    fams = []
++    for r in rows:
++        if r["family"] not in fams:
++            fams.append(r["family"])
++    tmp = Path(tempfile.mkdtemp(prefix="e5v_mont_", dir=os.environ.get("TMPDIR")))
++    segs = []
++    title_card(tmp / "card.png", a, tab, ref, fams)
++    card_video(tmp / "card.png", a.card_s, tmp / "s000.mp4"); segs.append(tmp / "s000.mp4")
++    legend = ("green: chosen 2 s plan + ghost at its end   thin: other samples (red = predicted collision)   blue: geodesic guide   "
++              "yellow: look-ahead   green disc: goal")
++    total = a.card_s; pages = []
++    for f in fams:
++        fr = [r for r in rows if r["family"] == f]
++        npg = (len(fr) + 15) // 16
++        for p in range(npg):
++            tiles = fr[16 * p: 16 * p + 16]
++            ncl = sum(r["outcome"] == "CLEAN" for r in tiles)
++            title = (f"{f}  -  page {p + 1} of {npg}   |   {a.speed:.2f} m/s   |   scenes {16 * p + 1}-{16 * p + len(tiles)} of "
++                     f"{len(fr)}   |   clean on this page: {ncl}/{len(tiles)}")
++            tiles = tiles + [None] * (16 - len(tiles))
++            ov = tmp / f"ov{len(segs):03d}.png"; page_overlay(ov, title, legend, tiles)
++            out = tmp / f"s{len(segs):03d}.mp4"
++            D = page_video(a.clips, tiles, ov, out, tmp)
++            segs.append(out); pages.append(dict(family=f, page=p + 1, start_s=round(total, 1), dur_s=round(D, 1))); total += D
++            print(f"page {f} {p + 1}/{npg} {D:.1f} s", flush=True)
++            if a.keep:
++                Path(a.keep).mkdir(parents=True, exist_ok=True)
++                shutil.copy(ov, Path(a.keep) / f"{f}_p{p + 1}.png")
++    lst = tmp / "list.txt"; lst.write_text("".join(f"file '{s}'\n" for s in segs))
++    subprocess.run([ffmpeg(), "-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy",
++                    "-movflags", "+faststart", a.out], check=True)
++    json.dump(pages, open(Path(a.out).with_suffix(".chapters.json"), "w"), indent=1)
++    print("wrote", a.out, f"{total:.0f} s", flush=True)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tools/e5v_render.py b/tools/e5v_render.py
+new file mode 100644
+index 0000000..1344402
+--- /dev/null
++++ b/tools/e5v_render.py
+@@ -0,0 +1,321 @@
++#!/usr/bin/env python3
++"""System videos of an e5_closed_loop.py run made with --save_plans: one clip per scene (1280x720, H.264 yuv420p, faststart,
++real time at 30 fps, last frame held ~1 s), plus index.csv. Shown: the simulated robot (our 34.4 kg G1 meshes), the scene boxes
++(semi-transparent, a touched box flashes red), the goal (green disc, 0.30 m = the C4 goal radius), the geodesic guide (blue,
++on the floor), the look-ahead point (yellow), the chosen 2 s plan (green pelvis path + translucent ghost at the chunk end), the
++other K-1 samples (thin pelvis paths, red when their predicted clearance < 0), the robot's own pelvis trail (grey).
++
++  MUJOCO_GL=egl python tools/e5v_render.py --run OUT/NAME --scenes test200.jsonl --xml g1_training_cluster.xml \
++      --out VIDEOS/v0.30 --speed 0.30 [--workers 6] [--only SCENE ...] [--tile]
++--tile: 960x510 clips made to be shown at half size in the 4x4 montage (tools/e5v_montage.py): thicker lines, a stronger
++ghost, only time / contact / outcome as text (scene id, outcome chip and legend are drawn by the montage).
++"""
++import argparse
++import csv
++import json
++import math
++import os
++import shutil
++import subprocess
++import xml.etree.ElementTree as ET
++from pathlib import Path
++
++import numpy as np
++
++os.environ.setdefault("MUJOCO_GL", "egl")
++W, H, FPS = 1280, 720, 30
++LW = 1.0          # line-width scale (--tile: 2.2)
++ROLE_RGBA = {"main": (0.95, 0.55, 0.20, 0.45), "support": (0.60, 0.45, 0.30, 0.40), "distractor": (0.50, 0.60, 0.75, 0.30),
++             "wall": (0.60, 0.60, 0.60, 0.10)}
++OUT_RGB = {"CLEAN": (40, 170, 70), "CONTACT": (215, 40, 40), "TIMEOUT": (230, 140, 20), "FALL": (130, 60, 170)}
++
++
++def outcome(r, dt=0.02):
++    """(category, text) from a per_scene record (C4-clean definition of e5_closed_loop.py)."""
++    if r["clean_c4"]:
++        return "CLEAN", f"CLEAN - goal reached at {r['goal_step'] * dt:.1f} s, no contact"
++    if r["contact"]:
++        t = f"CONTACT at {r['first_contact_step'] * dt:.1f} s" + (" (hand)" if r["hand_contact"] else "")
++        if r["failed"]:
++            t += f", then {'fall' if r['fall'] else 'tracker failure'} at {r['fail_step'] * dt:.1f} s"
++        elif r["goal_c4"]:
++            t += f", goal reached at {r['goal_step'] * dt:.1f} s"
++        return "CONTACT", t
++    if r["failed"]:
++        return "FALL", (f"FALL at {r['fail_step'] * dt:.1f} s" if r["fall"] else f"FALL / tracker failure at {r['fail_step'] * dt:.1f} s")
++    return "TIMEOUT", "TIMEOUT - goal not reached in 20 s, no contact"
++
++
++def build_model(xml, boxes, goal):
++    import mujoco
++    root = ET.fromstring(open(xml).read())
++    for tag in ("actuator", "sensor", "contact", "keyframe"):
++        for el in root.findall(tag):
++            root.remove(el)
++    wb = root.find("worldbody")
++    for el in list(wb):
++        if el.tag == "body" and el.get("name") == "debug_axis":
++            wb.remove(el)
++        if el.tag == "light":
++            wb.remove(el)
++    ET.SubElement(wb, "light", name="sun", directional="true", pos="0 0 6", dir="-0.3 0.4 -1", diffuse="0.55 0.55 0.55",
++                  specular="0.1 0.1 0.1", castshadow="true")
++    asset = root.find("asset")
++    for t in asset.findall("texture"):
++        if t.get("name") == "groundplane":
++            t.set("rgb1", "0.93 0.93 0.93"); t.set("rgb2", "0.86 0.86 0.86"); t.set("markrgb", "0.6 0.6 0.6")
++        if t.get("type") == "skybox":
++            t.set("rgb1", "0.97 0.98 1.0"); t.set("rgb2", "0.80 0.85 0.92")
++    for m in asset.findall("material"):
++        if m.get("name") == "groundplane":
++            m.set("texrepeat", "1 1")    # texuniform: 1 m checker
++    for j, b in enumerate(boxes):
++        y = float(b.get("yaw", 0.0))
++        ET.SubElement(wb, "geom", name=f"cos_box_{j}", type="box", size=" ".join(f"{v:.4f}" for v in b["half"]),
++                      pos=" ".join(f"{v:.4f}" for v in b["center"]), quat=f"{math.cos(y / 2):.6f} 0 0 {math.sin(y / 2):.6f}",
++                      rgba=" ".join(f"{v:.3f}" for v in ROLE_RGBA.get(b.get("role"), (0.6, 0.6, 0.6, 0.4))),
++                      contype="0", conaffinity="0", group="1")
++    ET.SubElement(wb, "geom", name="goal_disc", type="cylinder", size="0.30 0.004", pos=f"{goal[0]:.4f} {goal[1]:.4f} 0.005",
++                  rgba="0.15 0.8 0.3 0.45", contype="0", conaffinity="0", group="1")
++    ET.SubElement(wb, "geom", name="goal_pole", type="cylinder", size="0.015 0.5", pos=f"{goal[0]:.4f} {goal[1]:.4f} 0.5",
++                  rgba="0.15 0.7 0.3 0.8", contype="0", conaffinity="0", group="1")
++    def child(parent, tag):
++        el = parent.find(tag)
++        return ET.SubElement(parent, tag) if el is None else el
++    vis = child(root, "visual")
++    g = child(vis, "global")
++    g.set("offwidth", str(W)); g.set("offheight", str(H))
++    q = child(vis, "quality")
++    q.set("shadowsize", "4096")
++    hl = vis.find("headlight")
++    if hl is not None:
++        hl.set("diffuse", "0.55 0.55 0.55"); hl.set("ambient", "0.35 0.35 0.35"); hl.set("specular", "0.1 0.1 0.1")
++    return mujoco.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
++
++
++def add_line(scene, mujoco, pts, rgba, width):
++    for a, b in zip(pts[:-1], pts[1:]):
++        if scene.ngeom >= scene.maxgeom - 1 or np.linalg.norm(b - a) < 1e-4:
++            continue
++        g = scene.geoms[scene.ngeom]
++        mujoco.mjv_initGeom(g, mujoco.mjtGeom.mjGEOM_CAPSULE, np.zeros(3), np.zeros(3), np.zeros(9), np.asarray(rgba, np.float32))
++        mujoco.mjv_connector(g, mujoco.mjtGeom.mjGEOM_CAPSULE, width, np.asarray(a, np.float64), np.asarray(b, np.float64))
++        g.matid = -1
++        scene.ngeom += 1
++
++
++def add_sphere(scene, mujoco, p, r, rgba):
++    if scene.ngeom >= scene.maxgeom - 1:
++        return
++    g = scene.geoms[scene.ngeom]
++    mujoco.mjv_initGeom(g, mujoco.mjtGeom.mjGEOM_SPHERE, np.array([r, r, r]), np.asarray(p, np.float64), np.eye(3).ravel(),
++                        np.asarray(rgba, np.float32))
++    g.matid = -1
++    scene.ngeom += 1
++
++
++def add_ghost(scene, model, data, mujoco, opt, pert, q, rgba):
++    data.qpos[:] = q
++    mujoco.mj_kinematics(model, data)
++    n0 = scene.ngeom
++    mujoco.mjv_addGeoms(model, data, opt, pert, mujoco.mjtCatBit.mjCAT_DYNAMIC, scene)
++    for i in range(n0, scene.ngeom):
++        scene.geoms[i].rgba[:] = rgba
++        scene.geoms[i].matid = -1
++
++
++class Writer:
++    def __init__(self, path, crf=23):
++        ff = shutil.which("ffmpeg")
++        if ff is None:
++            import imageio_ffmpeg
++            ff = imageio_ffmpeg.get_ffmpeg_exe()
++        self.p = subprocess.Popen([ff, "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
++                                   "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", "veryfast",
++                                   "-threads", "2", "-pix_fmt", "yuv420p", "-crf", str(crf), "-movflags", "+faststart", str(path)],
++                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
++
++    def write(self, img):
++        self.p.stdin.write(np.ascontiguousarray(img).tobytes())
++
++    def close(self):
++        self.p.stdin.close()
++        if self.p.wait():
++            raise RuntimeError("ffmpeg failed")
++
++
++def fonts(tile=False):
++    from PIL import ImageFont
++    try:
++        if tile:
++            return (ImageFont.truetype("DejaVuSans-Bold.ttf", 30), ImageFont.truetype("DejaVuSans-Bold.ttf", 34),
++                    ImageFont.truetype("DejaVuSans-Bold.ttf", 44), ImageFont.truetype("DejaVuSans.ttf", 16))
++        return (ImageFont.truetype("DejaVuSans.ttf", 20), ImageFont.truetype("DejaVuSans-Bold.ttf", 22),
++                ImageFont.truetype("DejaVuSans-Bold.ttf", 34), ImageFont.truetype("DejaVuSans.ttf", 16))
++    except OSError:
++        f = ImageFont.load_default()
++        return f, f, f, f
++
++
++def text_block(d, x, y, lines, font, fill=(255, 255, 255), bg=(0, 0, 0, 170)):
++    for t in lines:
++        box = d.textbbox((x, y), t, font=font)
++        d.rectangle((box[0] - 6, box[1] - 4, box[2] + 6, box[3] + 4), fill=bg)
++        d.text((x, y), t, font=font, fill=fill)
++        y = box[3] + 9
++    return y
++
++
++def render_scene(job):
++    import mujoco
++    from PIL import Image, ImageDraw
++    global W, H, LW
++    k, rec, sc, a = job["k"], job["rec"], job["scene"], job["args"]
++    tile = a.get("tile", False)
++    if tile:
++        W, H, LW = 960, 510, 2.2
++    R = np.load(Path(a["run"]) / "rollouts.npz"); PL = np.load(Path(a["run"]) / "plans.npz")
++    q = R["qpos"][:, k].astype(np.float64)
++    T = int(rec["steps"]); T = min(T, len(q))
++    goal, start = PL["goal_xy"][k].astype(np.float64), PL["start_xy"][k].astype(np.float64)
++    go = PL["guide_off"]; guide = PL["guide_xy"][go[k]:go[k + 1]].astype(np.float64)
++    cb = PL["contact_box"][:, k]
++    has_plan = "step" in PL.files
++    if has_plan:
++        kq, best, clear, P, act = PL["kq"][:, k], PL["best"][:, k], PL["clear"][:, k], PL["P"][:, k], PL["active"][:, k]
++        rsteps = PL["step"]
++    model = build_model(a["xml"], sc["boxes"], goal)
++    assert model.nq == q.shape[1], (model.nq, q.shape)
++    data, gdata = mujoco.MjData(model), mujoco.MjData(model)
++    box_g = [mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, f"cos_box_{j}") for j in range(len(sc["boxes"]))]
++    base_rgba = model.geom_rgba[box_g].copy() if box_g else None
++    opt = mujoco.MjvOption(); opt.geomgroup[:] = 0; opt.geomgroup[1] = opt.geomgroup[2] = 1
++    pert = mujoco.MjvPerturb()
++    cam = mujoco.MjvCamera(); cam.type = mujoco.mjtCamera.mjCAMERA_FREE
++    chord = goal - start; cyaw = math.atan2(chord[1], chord[0]) if np.linalg.norm(chord) > 1e-6 else 0.0
++    cdir = np.array([math.cos(cyaw), math.sin(cyaw)])
++    ext = np.concatenate([np.array([b["center"][:2] for b in sc["boxes"] if b.get("role") != "wall"] or [start]), [start, goal]])
++    span = float(np.ptp(ext, 0).max()) if len(ext) > 1 else 2.0
++    cam.distance = float(np.clip(3.4 + 0.55 * span, 3.9, 7.0)); cam.elevation = -36.0; cam.azimuth = math.degrees(cyaw) + 35.0
++    f1, fb, fbig, fs = fonts(tile)
++    cat, otext = outcome(rec)
++    out = Path(a["out"]) / f"{sc['family']}" / f"{rec['scene']}.mp4"
++    out.parent.mkdir(parents=True, exist_ok=True)
++    wr = Writer(out)
++    nf = int(math.ceil(T * 0.02 * FPS)); hold = FPS + FPS // 5
++    seq = [min(int(round(i * 50 / FPS)), T - 1) for i in range(nf)] + [T - 1] * hold
++    look = np.array([q[0, 0], q[0, 1]]) + 0.5 * cdir
++    flash_until, hit = -1, -1
++    dt_rep = int(rsteps[1] - rsteps[0]) if has_plan and len(rsteps) > 1 else 50
++    poster = None
++    with mujoco.Renderer(model, width=W, height=H) as rr:
++        for i, t in enumerate(seq):
++            final = i >= nf
++            data.qpos[:] = q[t]; mujoco.mj_forward(model, data)
++            # touched box flashes red (0.3 s after each contact step)
++            if cb[t] >= 0:
++                flash_until = t + 15; hit = int(cb[t])
++            if box_g:
++                model.geom_rgba[box_g] = base_rgba
++                if t <= flash_until and 0 <= hit < len(box_g):
++                    model.geom_rgba[box_g[hit]] = (0.95, 0.1, 0.1, 0.75)
++            target = q[t, :2] + 0.6 * cdir
++            look = target if i == 0 else 0.93 * look + 0.07 * target
++            cam.lookat[:] = [look[0], look[1], 0.55]
++            rr.update_scene(data, camera=cam, scene_option=opt)
++            scn = rr.scene
++            add_line(scn, mujoco, np.c_[guide, np.full(len(guide), 0.012)], (0.15, 0.35, 0.95, 0.9), 0.012 * LW)
++            trail = q[: t + 1: 5, :3].copy(); trail[:, 2] = 0.02
++            if len(trail) > 1:
++                add_line(scn, mujoco, trail, (0.25, 0.25, 0.25, 0.8), 0.008 * LW)
++            r_i, cl_best = None, None
++            if has_plan:
++                r_i = min(t // dt_rep, len(rsteps) - 1)
++                while r_i > 0 and not act[r_i]:          # after the goal no new plans: keep the last active one
++                    r_i -= 1
++                if act[r_i]:
++                    b = int(best[r_i])
++                    for j in range(kq.shape[1]):
++                        if j == b:
++                            continue
++                        pth = kq[r_i, j, :, :3].astype(np.float64)
++                        col = (0.9, 0.1, 0.1, 0.95) if clear[r_i, j] < 0 else (0.15, 0.25, 0.55, 0.85)
++                        add_line(scn, mujoco, pth, col, 0.010 * LW)
++                    pth = kq[r_i, b, :, :3].astype(np.float64)
++                    add_line(scn, mujoco, pth, (0.1, 0.8, 0.25, 0.95), 0.018 * LW)
++                    add_ghost(scn, model, gdata, mujoco, opt, pert, kq[r_i, b, -1].astype(np.float64), (0.2, 0.85, 0.35, 0.40 if tile else 0.28))
++                    add_sphere(scn, mujoco, [P[r_i, 0], P[r_i, 1], 0.04], 0.05 * (1.6 if tile else 1.0), (1.0, 0.85, 0.1, 0.95))
++                    cl_best = float(clear[r_i, b])
++            img = rr.render().copy()
++            im = Image.fromarray(img).convert("RGBA"); ov = Image.new("RGBA", im.size, (0, 0, 0, 0)); d = ImageDraw.Draw(ov)
++            sid = rec["scene"]
++            if tile:
++                lines = [f"t = {t * 0.02:4.1f} s" + (f"   plan clr {100 * cl_best:+.0f} cm" if cl_best is not None else "")]
++            else:
++                lines = [f"Unseen COS test scene  |  {sc['family']}  |  {sid}",
++                         f"speed {a['speed']:.2f} m/s   t = {t * 0.02:5.2f} s" +
++                         (f"   replan {r_i + 1}   chosen plan clearance {100 * cl_best:+.0f} cm" if cl_best is not None else "")]
++            y = text_block(d, 12, 10, lines, f1)
++            if not final and t <= flash_until:
++                text_block(d, 12, y + 2, ["CONTACT"], fb, fill=(255, 255, 255), bg=(200, 30, 30, 220))
++            if not tile:
++                leg = ["green: chosen 2 s plan (ghost = its end pose)   thin: other samples (red = predicted collision)",
++                       "blue: geodesic guide   yellow: look-ahead point   green disc: goal (0.30 m)   grey: pelvis trail"]
++                text_block(d, 14, H - 64, leg, fs, fill=(255, 240, 200), bg=(0, 0, 0, 150))
++            if final:
++                ot = otext.split(" - ")[0].split(",")[0] if tile else otext
++                box = d.textbbox((0, 0), ot, font=fbig); wt = box[2] - box[0]
++                x0 = (W - wt) // 2; y0 = H - 90 if tile else 92
++                d.rectangle((x0 - 18, y0 - 8, x0 + wt + 18, y0 + (box[3] - box[1]) + 18), fill=OUT_RGB[cat] + (230,))
++                d.text((x0, y0), ot, font=fbig, fill=(255, 255, 255))
++            frame = np.asarray(Image.alpha_composite(im, ov).convert("RGB"))
++            wr.write(frame)
++            if final and poster is None:
++                poster = frame
++    wr.close()
++    Image.fromarray(poster).save(out.with_suffix(".jpg"), quality=85)
++    return dict(scene=rec["scene"], family=sc["family"], speed=a["speed"], outcome=cat, outcome_text=otext,
++                time_to_goal_s=rec["time_to_goal_s"] if rec["goal_c4"] else "",
++                first_contact_s=round(rec["first_contact_step"] * 0.02, 2) if rec["contact"] else "",
++                min_clear_cm=round(100 * rec["min_clear_m"], 1) if "min_clear_m" in rec else "",
++                min_hand_clear_cm=round(100 * rec["min_hand_clear_m"], 1) if "min_hand_clear_m" in rec else "",
++                clip=str(out.relative_to(Path(a["out"]))), duration_s=round(len(seq) / FPS, 2))
++
++
++def main():
++    ap = argparse.ArgumentParser()
++    ap.add_argument("--run", required=True); ap.add_argument("--scenes", required=True); ap.add_argument("--xml", required=True)
++    ap.add_argument("--out", required=True); ap.add_argument("--speed", type=float, required=True)
++    ap.add_argument("--workers", type=int, default=4); ap.add_argument("--only", nargs="*")
++    ap.add_argument("--tile", action="store_true", help="960x510 clips for the 4x4 montage")
++    a = ap.parse_args()
++    run = Path(a.run)
++    pf = run / "per_scene_scored.json"
++    per = json.load(open(pf if pf.exists() else run / "per_scene.json"))
++    rows = {json.loads(l)["scene"]: json.loads(l) for l in open(a.scenes) if l.strip()}
++    scenes = {}
++    for folder in {r["folder"] for r in rows.values()}:
++        for l in open(Path(folder) / "scenes.jsonl"):
++            s = json.loads(l)
++            if s["scene"] in rows:
++                scenes[s["scene"]] = dict(boxes=s["boxes"], family=rows[s["scene"]]["family"])
++    args = dict(run=str(run), xml=a.xml, out=a.out, speed=a.speed, tile=a.tile)
++    jobs = [dict(k=k, rec=r, scene=scenes[r["scene"]], args=args) for k, r in enumerate(per) if not a.only or r["scene"] in a.only]
++    Path(a.out).mkdir(parents=True, exist_ok=True)
++    if a.workers > 1:
++        import multiprocessing as mp
++        with mp.get_context("spawn").Pool(a.workers) as pool:
++            res = []
++            for i, r in enumerate(pool.imap(render_scene, jobs)):
++                res.append(r); print(f"{i + 1}/{len(jobs)} {r['scene']} {r['outcome']}", flush=True)
++    else:
++        res = [render_scene(j) for j in jobs]
++    fields = list(res[0].keys())
++    name = "index.csv" if not a.only else "index_only.csv"
++    with open(Path(a.out) / name, "w", newline="") as f:
++        w = csv.DictWriter(f, fieldnames=fields); w.writeheader(); w.writerows(res)
++    print("wrote", len(res), "clips")
++
++
++if __name__ == "__main__":
++    main()
+-- 
+2.43.0
+
