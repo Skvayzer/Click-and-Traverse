@@ -118,6 +118,10 @@ def main():
                    "(zero velocity); the same starts for every policy (docs/fullpath_plan.md, S3)")
     p.add_argument("--fullpath-plans", type=Path, help="DIR of full-path oracle plans <scene>_<k>.npz: tracker v2 worlds follow the "
                    "plan of their scene and episode index (needs --start-replay with the same DIR and a full-path checkpoint)")
+    p.add_argument("--export-qpos", action="store_true",
+                   help="eval-more-scenes (docs/cos_eval_more_scenes.md): also write <out-dir>/export_speed_<s>.npz with every "
+                        "episode's qpos sequence (start, every post-step state, terminal state before the reset) and its "
+                        "harness flags, for the shared scorer. Recording only: the rollout is unchanged")
     p.add_argument("--out", type=Path)
     p.add_argument("--out-dir", type=Path)
     args = p.parse_args()
@@ -310,9 +314,25 @@ def main():
     cursor = [0]
     env_scene = torch.full((task.num_envs,), -1, dtype=torch.long, device=dev)      # -1: no job (ignored)
     original_reset = task.reset
+    # --export-qpos: episode id per env (-1 none), rows (episode id, qpos) on the CPU, per-episode job / trial / start index
+    exp = None
+    if args.export_qpos:
+        if args.out_dir is None:
+            p.error("--export-qpos needs --out-dir")
+        exp = dict(eid=torch.full((task.num_envs,), -1, dtype=torch.long, device=dev), next=[0], ids=[], q=[],
+                   job=[], trial=[], flags=[], last=torch.full((task.num_envs,), -1, dtype=torch.long, device=dev))
+
+    def export_rows(env_ids):
+        sel = env_ids[exp["eid"][env_ids] >= 0]
+        if len(sel):
+            exp["ids"].append(exp["eid"][sel].cpu()); exp["q"].append(task.data.qpos[sel, :36].float().cpu())
 
     def queued(env_ids=None, scene_ids=None):
         env_ids = task.all_ids if env_ids is None else env_ids.long()
+        if exp is not None:
+            export_rows(env_ids)                    # terminal states (before the reset overwrites them)
+            exp["last"][env_ids] = exp["eid"][env_ids]
+            exp["eid"][env_ids] = -1
         n = len(env_ids)
         take = min(n, len(jobs) - cursor[0])
         trial = torch.zeros(n, dtype=torch.long, device=dev) if (args.planning_benchmark or replay_pose is not None) else None
@@ -344,6 +364,12 @@ def main():
                     raise RuntimeError("Blind initial states must be replayed together in guide order")
                 start = guide_starts
             out_ = original_reset(env_ids, selected, **start)
+            if exp is not None and take > 0:
+                new = env_ids[:take]
+                e0 = exp["next"][0]; exp["next"][0] += take
+                exp["eid"][new] = torch.arange(e0, e0 + take, device=dev)
+                exp["job"].append(chosen[:take].cpu()); exp["trial"].append((trial[:take] if trial is not None else torch.zeros(take, dtype=torch.long, device=dev)).cpu())
+                export_rows(new)                    # start states
         finally:
             task.collision = collision
         if K > 1:
@@ -519,6 +545,8 @@ def main():
             zero_term = torch.zeros_like(path, dtype=torch.float32)
             terms = torch.stack([m.get("reward/" + term, zero_term) for term in refusal_terms], 1)
             refusal_acc += torch.where((before >= 0)[:, None], terms, 0.)
+        if exp is not None:
+            export_rows(torch.nonzero((before >= 0) & ~out["done"].bool()).flatten())     # post-step states of running episodes
         if bool(done.any()):
             zero = torch.zeros_like(done)
             goal = m.get("episode/goal_reached", m["successful"]).bool()
@@ -526,6 +554,10 @@ def main():
             hands = m.get("episode/body_collision_hands", zero).bool()
             flags = (done, done & goal & ~obstacle, done & obstacle, done & ~goal & ~obstacle & ~fall, done & fall, done & hands)
             d = torch.nonzero(done).flatten(); sc = before[d]
+            if exp is not None:                     # harness flags of the finished episodes (ids saved by the reset)
+                e_ = exp["last"][d]
+                exp["flags"].append(torch.stack((e_, goal[d].long(), obstacle[d].long(), fall[d].long(), hands[d].long(),
+                                                 flags[1][d].long(), m["episode_length"][d].long()), 1).cpu())
             if diag is not None:
                 diag.finish(d, before, m, dict(clean=flags[1], contact=flags[2], refused=flags[3], fall=flags[4], goal=goal))
             for c, f in enumerate(flags):
@@ -587,6 +619,27 @@ def main():
                     mean_episode_min_palm_field_m=clearance_sum / count)
 
     group_energy = group_energy.cpu()
+    if exp is not None:
+        ids_ = torch.cat(exp["ids"]).numpy(); q_ = torch.cat(exp["q"]).numpy()
+        order_ = np.argsort(ids_, kind="stable"); ids_, q_ = ids_[order_], q_[order_]
+        job_ = torch.cat(exp["job"]).numpy(); trial_ = torch.cat(exp["trial"]).numpy()
+        fl_ = torch.cat(exp["flags"]).numpy() if exp["flags"] else np.zeros((0, 7), np.int64)
+        fmap = {int(r[0]): r[1:] for r in fl_}
+        bounds_ = np.searchsorted(ids_, np.arange(len(job_) + 1))
+        for k, speed in enumerate(speeds):
+            sel = [e for e in range(len(job_)) if job_[e] // NS == k and e in fmap]
+            names = np.array([f"{scenes[int(job_[e] % NS)]['scene_id']}#{int(trial_[e])}" for e in sel])
+            seqs = [q_[bounds_[e]:bounds_[e + 1]] for e in sel]
+            offs = np.concatenate([[0], np.cumsum([len(x) for x in seqs])]).astype(np.int64)
+            F = np.array([fmap[e] for e in sel]).reshape(-1, 6)
+            reason = np.array(["goal" if f[0] else "obstacle" if f[1] else "fall" if f[2] else "other" for f in F])
+            np.savez_compressed(args.out_dir / f"export_speed_{speed:g}.npz", speed=np.float64(speed), scene=names,
+                                trial=np.array([int(trial_[e]) for e in sel]), offsets=offs,
+                                qpos=np.concatenate(seqs) if seqs else np.zeros((0, 36), np.float32),
+                                goal=F[:, 0].astype(bool), obstacle=F[:, 1].astype(bool), fall=F[:, 2].astype(bool),
+                                hands=F[:, 3].astype(bool), clean=F[:, 4].astype(bool), length=F[:, 5], reason=reason)
+            print(json.dumps(dict(export=str(args.out_dir / f"export_speed_{speed:g}.npz"), episodes=len(sel),
+                                  unfinished=int(sum(1 for e in range(len(job_)) if job_[e] // NS == k and e not in fmap)))), flush=True)
     for k, speed in enumerate(speeds):
         jid = [i + NS * k for i in ids]
         result = {}
