@@ -10,6 +10,18 @@ keyframes at 10 Hz, K = 4 samples (2 at +-90 deg), score `min_clear.clamp(max=0.
 1.0 s, soft RTC, cfg 2.0, Catmull-Rom to 50 Hz; tracker BlinkMimic unified (`rss_exp/e5/tracker/unified_s{0,1,2}`).
 Test-200: 80.8 % C4-clean (re-run 84.5 % at 0.30 m/s, 79.5 % at 0.15 m/s).
 
+## Key findings so far (updated at each gate)
+
+1. **The tracker already filters the reference replan jump, so stitching does not cause the unnatural look** (gate S1,
+   val-R, 2026-12-02). Under W10 the reference pelvis velocity jumps 0.32 m/s at each replan, but the robot's jumps only
+   0.061 m/s. The stitching fixes cut the reference jump by 70-78 %, while the robot's moves at most 15 %. The measured
+   sources of unnatural motion are self-penetration (robot ~1.0 s per episode) and tracker jerk (arm ~208 rad/s^3). The
+   weight is therefore on S4 (tracker smoothness + self-collision) and on S3's self / skate losses. The history prefix
+   (stitching B2) stays in S3 because it is already coded, but it is not expected to move robot naturalness.
+2. **The best-of-K naturalness terms trade success for naturalness** (val-R): w_self etc. cut robot self-penetration
+   time by ~55 % and arm jerk / skate by 10-20 %, at -2 to -7 pp C4-clean. No config passed the pre-registered
+   eligibility, so S1 failed and the full loop keeps W10 base inference. A post-hoc test-200 row measures the trade-off.
+
 Code: CAT branch `feature/cos-natural-motion` (this repo); BlinkMimic harness on the cluster clone `~/blinkmimic_nat`
 branch `nat-motion` (local only, never pushed). Outputs: `/l/users/konstantin.smirnov/cos/natural/`; local data builds
 mirror `/l/users/konstantin.smirnov/cos` under `~/nat_data` (paths mapped 1:1).
@@ -251,3 +263,16 @@ it is not what makes the executed motion look unnatural. Arm jerk (robot, ~208 r
 best-of-K naturalness terms.
 
 Artifacts: natural-motion/s1/ (s1_select.json, s1_valR_paired.{json,csv}, job log).
+
+### 2026-12-02 PI decision after gate S1
+
+Accepted: S1 failed; the full loop stays on W10 base inference. Cancelling the base-vs-base test stage was right.
+
+Also run, labelled everywhere **post-hoc exploratory, not selected by the pre-registered rule**: score_side45 on
+test-200 to measure the naturalness / success trade-off.
+- List `lists/s1x_posthoc.txt`: cosC_s{0,1} x unified_s{0,1,2} x {0.30, 0.15}, seed 7, `--episode_s 20` and the W10
+  flags, i.e. the eval delegate's t1_w10t200 cells.
+- The W10 base cells are re-run in the same harness and job, so the pairing is like for like. The t1_w10t200 rows are
+  the cross-check.
+- Report: paired scene-bootstrap CIs for C4-clean, self-penetration time, arm jerk, skate and contact.
+- Queued in the next alternation slot after the retrain jobs.
