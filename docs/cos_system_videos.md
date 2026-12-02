@@ -117,3 +117,27 @@ At 0.30 m/s: 169 clean, 29 contact, 2 falls without contact.
    and fails. Possible guard (not tried): reject chunks whose first keyframe is > 0.3 m from the robot or that leave
    the grid.
 5. At 0.15 m/s (numbers only): timeouts, 7 % overall and 4 of 11 detour scenes.
+
+## Follow-up: planner vs tracker diagnostic (same day)
+Question from the user: does the motion look unnatural because the tracker never trains on what it follows between
+plans?
+- Oracle run (`--mode oracle`, unified_s0, same harness; `LOOP="--mode oracle --rtc 0 --dt 0.5"`): 93.0 % clean
+  [88.6, 95.8] on test-200.
+- `scripts/e5v/e5v_diag.py` (`hpc/e5v/e5v_diag.sbatch`) picks 16 scenes and renders 2 scenes × 3 tiles per page:
+  human M, oracle, and the planner loop with its 50 Hz reference. The reference is rebuilt from `plans.npz['key']`
+  with the loop's Catmull-Rom basis and fits the recorded reference root to 0.004 cm. The script also computes foot
+  skating, joint jerk and the reference seams at replans.
+- Medians over the 16 scenes, foot skating / joint jerk:
+
+  | | foot skating (cm/s) | joint jerk (rad/s³) |
+  |---|---|---|
+  | human M | 23.0 | 205 |
+  | oracle robot | 22.6 | 499 |
+  | planner reference | 36.3 | 126 |
+  | planner-loop robot | 28.9 | 449 |
+
+- At replan seams, the pelvis velocity changes 11× more than inside a chunk and the joint velocity about 6× more.
+  Position stays nearly continuous. The robot lags its reference by 6.5 cm at each replan.
+- Reading: the jitter comes from the tracker in simulation, equally on human motion. The planner adds foot sliding and
+  a velocity kink every second. Video and note: artifacts `cos-system-videos/diagnostic_human_oracle_planner.mp4`,
+  `README.md`.
