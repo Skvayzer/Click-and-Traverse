@@ -477,20 +477,21 @@ def cmd_build(a):
                 stats["skate"].append(r["skate"]); stats["selfpen"].append(r["selfpen_excess_max"])
                 if r["reasons"]:
                     first[r["reasons"][0]] += 1; continue
+                w = writer(name)
                 link = dst / name / "motions" / f"{s['window']}.npz"
-                if not link.exists():
+                if not link.is_symlink():
                     link.symlink_to(Path(folder) / "motions" / f"{s['window']}.npz")
                 s["v3_set"] = tag
-                writer(name).write(json.dumps(s) + "\n")
+                w.write(json.dumps(s) + "\n")
                 kept[s["family"]] += 1; takes[take_of(s["clip"])] = split_of(take_of(s["clip"]))
                 stats["kept_skate"].append(r["skate"]); stats["kept_selfpen"].append(r["selfpen_excess_max"])
     wk = out / "walks"
     if (wk / "scenes.jsonl").exists():
         for l in open(wk / "scenes.jsonl"):
             s = json.loads(l)
-            link = dst / "walks" / "motions" / f"{s['window']}.npz"
             w = writer("walks")
-            if not link.exists():
+            link = dst / "walks" / "motions" / f"{s['window']}.npz"
+            if not link.is_symlink():
                 link.symlink_to(wk / "motions" / f"{s['window']}.npz")
             s["v3_set"] = "walks"; w.write(json.dumps(s) + "\n")
             kept["open"] += 1; takes[take_of(s["clip"])] = split_of(take_of(s["clip"]))

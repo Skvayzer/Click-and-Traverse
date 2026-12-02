@@ -1,0 +1,77 @@
+# COS natural motion (S0-S4): pre-registration and log
+
+Goal: the G1 whole-body obstacle-avoidance system (COS flow planner + BlinkMimic tracker, closed loop) moves naturally
+without losing collision-free success. Plan: Gemini Neon's fix review (`eval-plan/gemini_neon_fix_review.md`) plus our own
+fixes; the PI authorised training for S3 and S4 only. Everything below is written BEFORE the runs it describes; numbers
+measured later are appended under "Log" with paths, never edited into the predictions.
+
+Frozen baseline "W10 cosC loop" (never overwritten): planner cosC (E1, `rss_exp/e1/train_lf/cosC_s{0,1}`), 2 s chunks of 20
+keyframes at 10 Hz, K = 4 samples (2 at +-90 deg), score `min_clear.clamp(max=0.10) - 0.02*|sin(offset)|`, replan every
+1.0 s, soft RTC, cfg 2.0, Catmull-Rom to 50 Hz; tracker BlinkMimic unified (`rss_exp/e5/tracker/unified_s{0,1,2}`).
+Test-200: 80.8 % C4-clean (re-run 84.5 % at 0.30 m/s, 79.5 % at 0.15 m/s).
+
+Code: CAT branch `feature/cos-natural-motion` (this repo); BlinkMimic harness on the cluster clone `~/blinkmimic_nat`
+branch `nat-motion` (local only, never pushed). Outputs: `/l/users/konstantin.smirnov/cos/natural/`; local data builds
+mirror `/l/users/konstantin.smirnov/cos` under `~/nat_data` (paths mapped 1:1).
+
+## Metrics (all stages)
+
+Closed loop (shared scorer `tools/e5_score_shared.py` of the eval-more-scenes harness, its flags `--fix_quat
+--fix_contact_mask --geo_bounds scene --geo_near geodesic --rng scene`):
+- C4-clean success (reached, no contact, no fall); variant "C4-clean+self": also fails on robot self-collision
+  (35-primitive proxy, non-adjacent pairs, calibrated rule).
+- naturalness (`tools/e5_extra_metrics.py`): height-weighted planted-foot skating of robot and reference (sole-centre
+  rule of a2058b3), arm / leg / all-joint jerk (mean |d3q/dt3|), replan pelvis velocity jump (max |second difference|
+  over the 3 frames at each replan boundary, m/s) vs the same statistic inside chunks, robot self-contact share,
+  free-space arm raise.
+- Paired bootstrap: same scenes, seeds and tracker seeds; scenes resampled (2000 draws), 95 % percentile CI.
+
+Kinematic (planner only, `scripts/cos_planner_eval.py --natural`): the chosen chunk of K = 4, Catmull-Rom upsampled to
+50 Hz from the start pose; planned skate (sole-centre, stance-levelled), self-penetration (calibrated excess > 1.5 cm for
+>= 3 frames), free-space arm raise (a hand above 0.72 m while > 0.35 m from every box for >= 0.3 s), arm jerk, upright
+open-loop collision-free on high_step (pelvis >= 0.55 m, roll and pitch < 0.64 rad, exact clearance >= 0).
+
+## S0 audit, S1 inference fixes (no training)
+
+S1 flags (all off = W10; `tools/e5_closed_loop.py`): `--stitch c1ref|c1robot` (start tangent from the old reference /
+measured robot velocity, keyframe-0 offset blended out over `--stitch_blend` s), `--rtc_late_cap` (cap of the RTC weight
+for t >= 0.5), `--rtc_drop_colliding THR` (no RTC pin to an old remainder whose first frames clear by < THR),
+best-of-K terms `--w_self --w_goal --w_skate --w_oog --w_arm`, `--min_lookahead`, `--side_deg` / `--no_offsets`, `--cfg`.
+Tuning only on val-R (`scripts/nat_val_set.py`: val takes, test-200 selection rules, <= 20 per family); test-200 once
+with the frozen config.
+
+Gate S1 (Neon): replan pelvis velocity jump -70 %, self-contact -50 %, C4-clean not lower (paired CI lower bound of the
+difference > -2 pp... reported as is).
+
+## S2 COS v3 data (`scripts/cos_v3.py`)
+
+Rules fixed before the build: PHUMA subsets whitelisted (humanml, EgoBody, GRAB, idea400, custom; idea400 only for
+families without an arms part), multilingual name filter, C0 levelling before event mining (new high_step / crawl events
+not covered by v2 synthesised with the unchanged COS rules and C0-cleaned), verified_pen enforced, gates: self-penetration
+> 1.5 cm beyond the neutral-walk calibration for >= 3 frames, planted skate > 0.12 m/s, unexplained arm raise; clean
+open-space walks (family `open`); take-level split (sha1 % 100: < 10 test, < 15 val).
+
+Gate S2 (Neon): 100 % verified_pen, 0 % game_motion, < 1 % self-penetration > 1.5 cm, median skate < 0.08 m/s, >= 20
+unique test windows per family including high_step and crawl.
+
+## Log
+
+### 2026-12-02 S2 build (local CPU, `~/nat_data/natural/v3` = cluster `/l/.../cos/natural/v3` layout)
+
+- mine: 83,053 clips levelled + re-mined in 83 s; 585 new event windows (high_step 393, crawl 209 event hits) not
+  covered by a kept v2 scene. synth: 1,306 scenes; C0 clean kept 114 (high_step 104, crawl 10): 630 crawl scenes go as
+  `acrobatic` and they are broken motions (pelvis up-axis -1, hands 47 cm below the floor), so the removal is right.
+- Gate measurement fix before the audit: retargeted feet are often pitched, the flat-sole bottom of a planted foot sat
+  2-5 cm above the levelled floor and the contact weight 2 - 2^(h/3 cm) vanished (skate read 0.0 on most KIT walks).
+  Heights are now relative to the clip's stance level (commit 212240b). With it LAFAN1 walking reads 0.05-0.21 m/s
+  (median 0.10); a corner / pivot-aware variant reads higher (0.18-0.23), so the retargets do slide.
+- Audit of the 28,416 verified v2 + new scenes (artifacts `natural-motion/s2/`): planted skate median 0.245 m/s (p25 0.156,
+  p75 0.363); self-penetration > 1.5 cm beyond the walk calibration in 42 % of scenes; provenance-only rules (PHUMA
+  whitelist, names, verified_pen, event persistence) keep 14,197.
+- Strict Neon gates: 1,847 scenes kept (6.5 %): arms_raised 41, crawl 27, high_step 108, open 118; arms share 48.5 %;
+  kept skate median 0.079 m/s (passes < 0.08); verified_pen 100 %, game_motion 0 (pass); self-penetration > 1.5 cm 3.0 %
+  (fails < 1 %: the build share ignores the >= 3-frame rule); unique test windows per family: crawl 1, high_step 2, duck 5,
+  arms_raised 1, multi 1, detour 1 (fails >= 20).
+- Structural: even with no naturalness gate at all the take-hash test split holds only crawl 2 / high_step 3 / duck 13
+  unique windows, so ">= 20 test windows per family" cannot be met by thresholds. GATE S2 FAILED; line stopped,
+  reported to the parent with the threshold sweep (`s2/gate_threshold_sweep.csv`) for a decision.
