@@ -90,6 +90,59 @@ def grids_for(boxes_list, pose):
     return np.stack([g.numpy() for g in out])
 
 
+def catmull_rom(key, up=5):
+    """Uniform Catmull-Rom through keyframes key [..., F, D] (0.1 s apart) -> [..., (F-1)*up + 1, D]; end tangents
+    one-sided (the closed loop's 50 Hz upsampling of a 10 Hz chunk with the start pose prepended)."""
+    import torch
+    k = key
+    m = torch.cat((k[..., 1:2, :] - k[..., 0:1, :], 0.5 * (k[..., 2:, :] - k[..., :-2, :]), k[..., -1:, :] - k[..., -2:-1, :]), -2)
+    u = torch.arange(up, dtype=k.dtype) / up
+    h00, h10, h01, h11 = 2 * u**3 - 3 * u**2 + 1, u**3 - 2 * u**2 + u, -2 * u**3 + 3 * u**2, u**3 - u**2
+    p0, p1, m0, m1 = k[..., :-1, None, :], k[..., 1:, None, :], m[..., :-1, None, :], m[..., 1:, None, :]
+    seg = h00[:, None] * p0 + h10[:, None] * m0 + h01[:, None] * p1 + h11[:, None] * m1      # [..., F-1, up, D]
+    out = seg.reshape(*k.shape[:-2], -1, k.shape[-1])
+    return torch.cat((out, k[..., -1:, :]), -2)
+
+
+def natural_metrics(state, chunk, boxes_l, family, clear=None):
+    """S3 natural-motion metrics of one chunk [1, H, 35] from start state [1, 67] (chunk frame, boxes in it)."""
+    import torch
+    import cos_v3
+    from cat_mjlab.planner.aux_losses import start_features
+    from cat_mjlab.planner.data import chunk_qpos
+    pose0, _ = start_features(state.float())
+    key = torch.cat((pose0[:, None], chunk.float()), 1)                       # [1, 21, 35]
+    M = chunk_qpos(catmull_rom(key))[0].numpy().astype(np.float64)              # [101, 36] at 50 Hz
+    g = cos_v3.motion_gates(M)
+    arm = cos_v3.arm_gate(M, boxes_l)
+    jq = M[:, 7 + 15:]
+    jerk = np.abs(np.diff(jq, 3, axis=0)).mean() / 0.02 ** 3 if len(jq) > 3 else 0.0
+    up = bool(M[:, 2].min() >= 0.55 and (np.abs(chunk[0, :, 4].numpy()) < 0.64).all() and (np.abs(chunk[0, :, 5].numpy()) < 0.64).all())
+    out = dict(plan_skate=g["skate"], plan_selfpen_excess=g["selfpen_excess_max"],
+               plan_selfpen=float(g["selfpen_excess_max"] > cos_v3.GATE["selfpen_excess"] and g["selfpen_run"] >= cos_v3.GATE["selfpen_frames"]),
+               plan_arm_free_raise=float(arm >= cos_v3.GATE["arm_frames"]), plan_jerk_arm=float(jerk), plan_upright=float(up))
+    if family == "high_step":
+        free = clear >= 0 if clear is not None else True
+        out["plan_upright_free_high_step"] = float(up and free)
+    else:
+        out["plan_upright_free_high_step"] = float("nan")
+    return out
+
+
+def natural_block(c, mask, fam):
+    d = dict(plan_skate_median=round(float(np.median(c["plan_skate"][mask])), 4),
+             plan_skate_p90=round(float(np.percentile(c["plan_skate"][mask], 90)), 4),
+             plan_selfpen_share=round(float(c["plan_selfpen"][mask].mean()), 4),
+             plan_arm_free_raise_share=round(float(c["plan_arm_free_raise"][mask].mean()), 4),
+             plan_jerk_arm_median=round(float(np.median(c["plan_jerk_arm"][mask])), 1),
+             plan_upright_share=round(float(c["plan_upright"][mask].mean()), 4))
+    hs = c["plan_upright_free_high_step"][mask]
+    hs = hs[~np.isnan(hs)]
+    if len(hs):
+        d["plan_upright_free_high_step"] = round(float(hs.mean()), 4); d["n_high_step"] = int(len(hs))
+    return d
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--cos-data", required=True); ap.add_argument("--bench-data")
@@ -101,6 +154,11 @@ def main():
     ap.add_argument("--goal-mode", choices=("ref", "chord", "chord_keep"), default="ref")
     ap.add_argument("--scenes-manifest", help="take boxes and grids from this scene set (same scene names)")
     ap.add_argument("--check-grid", action="store_true", help="report recomputed-vs-stored grid difference")
+    ap.add_argument("--natural", action="store_true",
+                    help="natural-motion S3 gates on the chosen chunk, Catmull-Rom upsampled to 50 Hz from the start pose: "
+                         "planned skate (m/s, height-weighted, cos_v3.motion_gates), self-penetration (calibrated excess > "
+                         "1.5 cm for >= 3 frames), free-space arm raise (cos_v3.arm_gate >= 15 frames), upright open-loop "
+                         "free on high_step; plus the same metrics of the data chunk as a reference row 'data'")
     a = ap.parse_args()
     import torch, mujoco
     from cat_mjlab.cos.synth import Body
@@ -108,7 +166,7 @@ def main():
     from cat_mjlab.model import assemble_training_xml
     from cat_mjlab.planner.data import chunk_qpos, load_split, state_qpos
     from cat_mjlab.planner.metrics import ChunkScorer, diversity
-    from cat_mjlab.planner.model import FlowPlanner, Normalizer, sample
+    from cat_mjlab.planner.model import FlowPlanner, Normalizer, cond_state, sample
     from planner_eval import best_of
     from planner_train import held_out_halves
     t_start = time.time()
@@ -170,11 +228,26 @@ def main():
     res = {}; per_sit = {}
     hands = G.hand_shapes.tolist()
     t_frames = np.arange(0, 2.0001, 0.05)
-    for spec in a.checkpoint:
+    if a.natural:
+        import cos_v3
+        cos_v3._init()
+    specs = list(a.checkpoint) + (["data=__data__"] if a.natural else [])
+    for spec in specs:
         name, path = spec.split("=", 1)
+        if path == "__data__":                       # reference row: the data chunk itself (natural metrics only)
+            recs = collections.defaultdict(list)
+            D = sets["cos"]
+            for k in range(len(D["state"])):
+                st0 = torch.as_tensor(D["state"][k:k + 1]); xs = torch.as_tensor(D["chunk"][k:k + 1])
+                bl = boxes_local(boxes[scene_of[k]], D["pose"][k][:2], float(D["pose"][k][2]))
+                for kk, v in natural_metrics(st0, xs, bl, FAMS[fam[k]]).items():
+                    recs[kk].append(np.array([v]))
+            per_sit[name] = {"cos": {k: np.concatenate(v) for k, v in recs.items()}}
+            continue
         t = time.time()
         ck = torch.load(path, map_location="cpu", weights_only=True)
         model = FlowPlanner(**ck["config"]).to(dev).eval(); model.load_state_dict(ck["model"])
+        n_hist = int(ck["config"].get("hist", 0))
         norm = Normalizer(np.zeros((2, 67)), np.zeros((2, 5)), np.zeros((2, 20, 35))).to(dev); norm.load_state_dict(ck["norm"])
         g = torch.Generator(device=dev).manual_seed(a.seed)
         R = {}
@@ -183,7 +256,7 @@ def main():
             for s0 in range(0, n, a.batch):
                 b = {k: torch.as_tensor(np.ascontiguousarray(v[s0:s0 + a.batch]), device=dev) for k, v in D.items()}
                 with torch.no_grad():
-                    st, gl = norm.norm("state", b["state"]), norm.norm("goal", b["goal"])
+                    st, gl = cond_state(norm, b["state"], b.get("hist"), b.get("hist_ok"), n_hist), norm.norm("goal", b["goal"])
                     xs = norm.denorm("chunk", sample(model, st, gl, b["grid"], use_scene=True, samples=a.samples,
                                                      steps=a.ode_steps, generator=g))
                     sc = scorer.score(xs, b["grid"], b["goal"])
@@ -210,6 +283,11 @@ def main():
                         if hands:
                             hcl = body.sep(bl, shapes=hands)[0].reshape(m, nf, -1).min((1, 2))
                             recs["exact_hand_clear_chosen"].append(np.array([hcl[chn[j]]]))
+                        if a.natural:
+                            nm_ = natural_metrics(b["state"][j:j + 1].cpu(), xs[j:j + 1, chn[j]].cpu(), bl, FAMS[fam[k]],
+                                                  clear=float(clr[chn[j]]))
+                            for kk, v in nm_.items():
+                                recs[kk].append(np.array([v]))
             R[setname] = {k: np.concatenate(v) for k, v in recs.items()}
         per_sit[name] = R
         print(name, "done", f"{time.time() - t:.0f}s", flush=True)
@@ -219,7 +297,12 @@ def main():
         S = {}
         c = R["cos"]
         def block(mask):
-            d = dict(n=int(mask.sum()),
+            d = dict(n=int(mask.sum()))
+            if "plan_skate" in c:
+                d.update(natural_block(c, mask, fam))
+            if "exact_clear_chosen" not in c:
+                return d
+            d.update(
                      exact_collision_chosen=round(float((c["exact_clear_chosen"][mask] < 0).mean()), 4),
                      exact_collision_single=round(float((c["exact_clear_single"][mask] < 0).mean()), 4),
                      exact_any_of_k_free=round(float(c["exact_any_free"][mask].mean()), 4),
@@ -240,7 +323,7 @@ def main():
                               grid_free_single=round(float(bb["grid_free_single"].mean()), 4),
                               goal_err_m=round(float(bb["goal_err"].mean()), 4), diversity_m=round(float(bb["diversity"].mean()), 4))
         summ[name] = S
-    names = list(per_sit)
+    names = [n for n in per_sit if n != "data"]
     groups = cos["meta"][:, 0]
     if len(names) >= 2:
         A0, B0 = names[0], names[1]
@@ -256,6 +339,11 @@ def main():
                   exact_any_of_k_free=lambda r: r["exact_any_free"].astype(float),
                   exact_hand_collision_chosen=lambda r: (r["exact_hand_clear_chosen"] < 0).astype(float),
                   goal_err_m=lambda r: r["goal_err"].astype(float))
+    if a.natural:
+        metric.update(plan_skate=lambda r: r["plan_skate"].astype(float),
+                      plan_selfpen=lambda r: r["plan_selfpen"].astype(float),
+                      plan_arm_free_raise=lambda r: r["plan_arm_free_raise"].astype(float),
+                      plan_jerk_arm=lambda r: r["plan_jerk_arm"].astype(float))
     pairs = {}
     for A0, B0 in itertools.combinations(names, 2):
         P = {}
