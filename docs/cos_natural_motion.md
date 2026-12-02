@@ -130,7 +130,7 @@ Recipe (identical for cosC, wsC, nocfC; seeds 0 and 1; `hpc/nat_s3_train.sbatch`
 shards + the arm's train shards), COS share 0.5 of every batch (the E1 mix ratio), from scratch (fresh normalizer, no
 warm start), 40k steps, lr 3e-4, warmup 1000, batch 512, EMA 0.999, chord goals on COS, history prefix 3 frames (0.3,
 0.2, 0.1 s; dropout 0.3; unknown on v1 rollouts), auxiliary losses on the denoised estimate weighted by t^2 with weights
-vel0 0.5, deriv 0.2, skate 0.02, self 0.2, clear 0.05 (calibrated on data: data-level terms 0 / 0 / 13.5 / 0.034 / 0,
+vel0 0.5, deriv 0.2, skate 0.02, self 0.2, clear 0.05, ramped linearly from 0 over the first 5k steps (at init the clearance hinge on random plans is ~5x the flow loss) (calibrated on data: data-level terms 0 / 0 / 13.5 / 0.034 / 0,
 a pure 0.3 m/s glide reads skate 12.6, standing 0). 10 Hz keyframes + Catmull-Rom (25 Hz only if the skate / hurdle gate
 fails).
 

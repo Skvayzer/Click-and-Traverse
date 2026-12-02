@@ -76,6 +76,7 @@ def main(argv=None):
     p.add_argument("--hist-dropout", type=float, default=0.3, help="share of examples trained with the history unknown")
     p.add_argument("--aux", default="", help="kinematic auxiliary losses, e.g. 'vel0=0.5,deriv=0.5,skate=0.05,self=0.05,"
                                              "clear=0.05' (cat_mjlab/planner/aux_losses.py); empty = off")
+    p.add_argument("--aux-warmup", type=int, default=5000, help="aux loss weights ramp linearly from 0 over these steps")
     p.add_argument("--aux-batch", type=int, default=128, help="examples of each batch the auxiliary losses use")
     p.add_argument("--aux-margin", type=float, default=0.02)
     p.add_argument("--selfcol-calib", type=Path, help="self-collision calibration json (per-pair slack)")
@@ -239,7 +240,7 @@ def main(argv=None):
                                          scene_dropout=args.scene_dropout, return_x1_hat=True)
             na = min(args.aux_batch, len(idx))
             la, parts = aux(x1_hat[:na], x1n[:na], tt[:na], b["state"][:na], b["grid"][:na])
-            loss = loss + la
+            loss = loss + min(1.0, step / max(1, args.aux_warmup)) * la
             for k, v in parts.items():
                 running_aux.setdefault(k, []).append(v)
         opt.zero_grad(set_to_none=True)
