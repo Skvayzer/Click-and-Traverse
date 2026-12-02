@@ -63,6 +63,14 @@ def main(argv=None):
     p.add_argument("--drop-stopped", type=float, metavar="SPEED",
                    help="drop windows slower than SPEED m/s in CAT courses, passages and table edges (planner v2)")
     p.add_argument("--init", type=Path, help="warm start from this planner.pt (weights and normalizer kept)")
+    p.add_argument("--goal-mode", choices=("ref", "chord"), default="ref",
+                   help="E1-LF: 'chord' replaces the goal of every example of source --goal-source (COS-built data) by the "
+                        "chord goal of scripts/cos_planner_eval.chord_goals (train and held-out); other examples unchanged")
+    p.add_argument("--goal-source", type=int, default=10)
+    p.add_argument("--chord-bank", type=Path,
+                   help="E1-LF2: bank manifest with a start and goal per scene; with --goal-mode chord the examples of other "
+                        "sources (planner-v1 rollouts, meta[:, 0] = bank scene index) get the chord goal of their scene's "
+                        "start->goal line")
     args = p.parse_args(argv)
     import torch
     import mujoco
@@ -78,6 +86,30 @@ def main(argv=None):
         keep = drop_stopped(json.loads((Path(args.data) / "info.json").read_text()), speed=args.drop_stopped)
     train = load_split(args.data, "train", keep=keep)
     held = load_split(args.data, "test", keep=keep)
+    if args.goal_mode == "chord":
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from cos_planner_eval import chord_goals
+        if args.chord_bank:
+            scenes = json.loads(args.chord_bank.read_text())["scenes"]
+            b_start = np.array([sc["start"][:2] for sc in scenes], np.float64)
+            b_goal = np.array([sc["goal"][:2] for sc in scenes], np.float64)
+        for name, D in (("train", train), ("held", held)):
+            m = D["meta"][:, 4].astype(int) == args.goal_source
+            g = np.array(D["goal"], dtype=np.float32)
+            if m.any():
+                g[m] = chord_goals(g[m], D["pose"][m])
+            nb = 0
+            if args.chord_bank and (~m).any():
+                r = ~m; sid = D["meta"][r, 0].astype(int)
+                s0, g0 = b_start[sid], b_goal[sid]
+                th = np.arctan2(g0[:, 1] - s0[:, 1], g0[:, 0] - s0[:, 0])
+                pose = np.asarray(D["pose"][r], np.float64); c, sn = np.cos(th), np.sin(th)
+                dx, dy = pose[:, 0] - s0[:, 0], pose[:, 1] - s0[:, 1]
+                pc = np.stack((c * dx + sn * dy, -sn * dx + c * dy, pose[:, 2] - th), 1)      # pose in the scene's chord frame
+                g[r] = chord_goals(g[r], pc); nb = int(r.sum())
+            D["goal"] = g
+            print(json.dumps(dict(goal_mode="chord", split=name, transformed=int(m.sum()), bank_chord=nb, of=int(len(m)))),
+                  flush=True)
     val_mask, _ = held_out_halves(held["meta"], args.seed)
     val = {k: v[val_mask] for k, v in held.items()}
     print(json.dumps(dict(train=len(train["state"]), val=len(val["state"]), load_s=round(time.time() - t0, 1),

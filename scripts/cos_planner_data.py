@@ -7,6 +7,9 @@
 Splits: train takes -> train, val takes -> test (the trainer's held-out split), test takes -> cos_test.
 meta = (scene, bucket, world, t0, source, split): scene = 1,000,000 + COS scene index (scene_index.json), bucket = 100 +
 family index, world = 0 levelled M / 1 SONIC-tracked rollout, source = 10.
+--ref-index REF/scene_index.json (E1 ablation arms): scene ids and per-scene chunk-start seeds follow the position of the
+same scene name in a reference build (COS planner_data_v1), so every arm samples the same chunk starts of the same
+windows; positions without a counterpart scene stay in the index with folder None.
 """
 import argparse, collections, json, math, sys, time
 from pathlib import Path
@@ -94,19 +97,30 @@ def main():
     ap.add_argument("--manifest", required=True); ap.add_argument("--splits", required=True); ap.add_argument("--out", required=True)
     ap.add_argument("--jobs", type=int, default=12); ap.add_argument("--per-traj", type=int, default=6)
     ap.add_argument("--per-traj-test", type=int, default=3); ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--ref-index", help="scene_index.json of a reference build: pair scene ids and seeds by scene name")
     a = ap.parse_args()
     from cat_mjlab.planner.data import ShardWriter, write_info
     man = json.load(open(a.manifest)); takes = json.load(open(Path(a.splits) / "take_split.json"))
     from cos_splits import take_of
     jobs, index = [], []
+    ref = None
+    if a.ref_index:
+        ref_list = json.load(open(a.ref_index))
+        ref = {r["scene"]: i for i, r in enumerate(ref_list)}
+        index = [dict(scene=r["scene"], folder=None, family=r["family"], split=r["split"]) for r in ref_list]
     for folder in man["scene_folders"]:
         for l in open(Path(folder) / "scenes.jsonl"):
             s = json.loads(l)
             if not s.get("verified"):
                 continue
             sp = takes[take_of(s["clip"])]
-            jobs.append((len(index), folder, s, sp, len(index)))
-            index.append(dict(scene=s["scene"], folder=folder, family=s["family"], split=sp))
+            if ref is None:
+                jobs.append((len(index), folder, s, sp, len(index)))
+                index.append(dict(scene=s["scene"], folder=folder, family=s["family"], split=sp))
+            else:
+                i = ref[s["scene"]]
+                jobs.append((i, folder, s, sp, i))
+                index[i] = dict(scene=s["scene"], folder=folder, family=s["family"], split=sp)
     if a.limit:
         jobs = jobs[:a.limit]
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
@@ -123,7 +137,7 @@ def main():
     write_info(out, dict(schema="wbp-planner-data-v2-cos", scene_types=[f"cos_{f}" for f in FAMS], families=FAMS,
                          bucket_offset=100, scene_offset=SCENE0, horizon_frames=20, frame_stride_steps=5, control_dt=0.02,
                          grid=dict(shape=[40, 32, 36], cell=0.05, origin=[-0.5, -0.8, 0.0], sdf_clip=[-0.1, 0.4]),
-                         examples=dict(n), manifest=a.manifest, splits=a.splits))
+                         examples=dict(n), manifest=a.manifest, splits=a.splits, ref_index=a.ref_index))
     print("DONE", dict(n), f"{time.time() - t:.0f}s", flush=True)
 
 
