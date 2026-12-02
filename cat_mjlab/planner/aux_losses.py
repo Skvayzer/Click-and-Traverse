@@ -8,8 +8,8 @@ meaningful near the data end of the flow) and are scaled to be O(0.1-1) at typic
           angular velocity, joints from the joint velocities), in units of the chunk normalizer's frame-0 std
   deriv   derivative matching with the start prepended: first and second differences of x1_hat vs the data chunk
           (normalized per feature); suppresses frame-to-frame jitter without biasing toward slower plans
-  skate   foot skating: horizontal displacement (cm per 0.1 s, squared) of each foot's lowest cover sphere, weighted by a
-          soft contact (sphere bottom within ~2 cm of the floor)
+  skate   pivot-aware foot skating: per foot, soft minimum over its low cover spheres (bottom within ~2 cm of the chunk's
+          stance level) of the horizontal displacement (cm per 0.1 s), squared, weighted by the foot's contact
   self    self-penetration of the 35-primitive proxy beyond the neutral-walking calibration (non-adjacent pairs,
           cat_mjlab/cos/selfcol.py), cm squared
   clear   obstacle clearance hinge on the 497-sphere cover in the local grid: relu(margin - clearance) in cm squared, only on
@@ -23,7 +23,7 @@ import torch
 from .data import chunk_qpos
 from .grid import sample_local_grid
 
-DEFAULT_WEIGHTS = dict(vel0=0.5, deriv=0.5, skate=0.05, self=0.05, clear=0.05)
+DEFAULT_WEIGHTS = dict(vel0=0.5, deriv=0.2, skate=0.02, self=0.2, clear=0.05)
 
 
 def start_features(state):
@@ -76,16 +76,21 @@ class AuxLosses:
             cen = self.spheres(q)                                      # [B, H, S, 3]
             r = self.spheres.radii
             if self.w.get("skate", 0) > 0:
+                # pivot-aware planted-foot skating: per foot and frame pair, the soft minimum (tau 0.5 cm) of the horizontal
+                # displacement over its spheres that are low (bottom within ~2 cm of the chunk's stance level = lowest foot
+                # sphere bottom over the chunk), weighted by the foot's contact; a rolling foot keeps one point still
+                base = torch.stack([(cen[:, :, m][..., 2] - r[m]).amin(-1) for m in self.foot_mask], -1).amin((-1, -2))  # [B]
                 sk = 0
                 for m in self.foot_mask:
-                    c = cen[:, :, m]                                   # [B, H, s, 3]
-                    bottom = c[..., 2] - r[m]
-                    i = bottom.argmin(-1)                              # lowest sphere of the foot per frame
-                    low = torch.gather(c, 2, i[..., None, None].expand(-1, -1, 1, 3))[:, :, 0]   # [B, H, 3]
-                    hb = torch.gather(bottom, 2, i[..., None])[..., 0]
-                    w = torch.sigmoid((0.02 - torch.maximum(hb[:, 1:], hb[:, :-1])) / 0.005)
-                    dxy = ((low[:, 1:, :2] - low[:, :-1, :2]).pow(2).sum(-1) + 1e-10).sqrt() / 0.01
-                    sk = sk + (w * dxy ** 2).mean(-1)
+                    c = cen[:, :, m]
+                    hb = (c[..., 2] - r[m]) - base[:, None, None]                        # [B, H, s] stance-relative
+                    hm = torch.maximum(hb[:, 1:], hb[:, :-1])
+                    w = torch.sigmoid((0.02 - hm) / 0.004)                               # [B, H-1, s]
+                    d = ((c[:, 1:, :, :2] - c[:, :-1, :, :2]).pow(2).sum(-1) + 1e-10).sqrt() / 0.01      # cm per 0.1 s
+                    pw = w / w.sum(-1, keepdim=True).clamp_min(1e-6)                     # weights of the low spheres
+                    soft = -0.5 * torch.log((pw * torch.exp(-d / 0.5)).sum(-1).clamp_min(1e-30))   # weighted soft min
+                    contact = w.amax(-1)
+                    sk = sk + (contact * soft.clamp_min(0) ** 2).mean(-1)
                 parts["skate"] = sk
             if self.w.get("clear", 0) > 0:
                 sdf = sample_local_grid(grid, cen.reshape(b, -1, 3)).reshape(b, h, -1)

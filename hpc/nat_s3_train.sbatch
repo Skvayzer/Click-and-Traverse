@@ -38,7 +38,7 @@ for r in $RUNS; do arm=${r%%:*}; seed=${r##*:}; O=$S3/train/${arm}C_s$seed; mkdi
   ( [[ -f $O/DONE ]] && exit 0
     $P -u scripts/planner_train.py --data $S3/mix/$arm --out $O --steps ${STEPS:-40000} --device cuda:0 --seed $seed \
       --lr 3e-4 --warmup 1000 --goal-mode chord --hist 3 --hist-dropout 0.3 --cos-share 0.5 \
-      --aux ${AUX:-vel0=0.5,deriv=0.5,skate=0.05,self=0.05,clear=0.05} --aux-batch 128 \
+      --aux ${AUX:-vel0=0.5,deriv=0.2,skate=0.02,self=0.2,clear=0.05} --aux-batch 128 \
       --selfcol-calib $L/cos/e5_eval/audit/selfcol_walk_calibration.json --max-minutes ${MAXMIN:-225} >> $O/train.log 2>&1
     grep -q "TRAIN DONE" $O/train.log && touch $O/DONE ) &
 done
