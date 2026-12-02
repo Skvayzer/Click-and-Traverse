@@ -92,6 +92,27 @@ def features(qpos, qvel, starts, *, horizon=H, stride=STRIDE):
     return state.float(), chunk.float(), goal.float(), origin.float(), yaw0.float()
 
 
+HIST, HIST_STRIDE = 3, 5          # executed-history prefix: 3 frames at t0 - 0.3, -0.2, -0.1 s (docs/cos_natural_motion.md, S3)
+
+
+def history(qpos, starts, *, n=HIST, stride=HIST_STRIDE):
+    """Executed-history frames [K, n, 35] (times t0 - n*stride .. t0 - stride, oldest first) in the chunk frame of t0, with the
+    chunk features (x, y, z, heading change, roll, pitch, 29 joints), and ok [K] (1 when t0 >= n*stride; otherwise the
+    indices are clamped at 0 = the episode start held, which is what the robot also has at the start of an episode)."""
+    t0 = torch.as_tensor(starts[:, 0], device=qpos.device, dtype=torch.long)
+    nn_ = torch.as_tensor(starts[:, 1], device=qpos.device, dtype=torch.long)
+    q0 = qpos[t0, nn_]
+    _, _, yaw0 = euler_zyx(q0[:, 3:7]); origin = q0[:, :2]
+    k = (t0[:, None] - stride * torch.arange(n, 0, -1, device=qpos.device)[None]).clamp_min(0)     # [K, n]
+    qf = qpos[k, nn_[:, None]]
+    roll, pitch, yaw = euler_zyx(qf[..., 3:7])
+    d = qf[..., :2] - origin[:, None]
+    c, s_ = yaw0.cos()[:, None], yaw0.sin()[:, None]
+    local = torch.stack((c * d[..., 0] + s_ * d[..., 1], -s_ * d[..., 0] + c * d[..., 1]), -1)
+    feat = torch.cat((local, qf[..., 2:3], wrap(yaw - yaw0[:, None])[..., None], roll[..., None], pitch[..., None], qf[..., 7:]), -1)
+    return feat.float(), (t0 >= n * stride).float()
+
+
 def chunk_qpos(chunk):
     """Chunk-frame qpos [..., H, 36] (root position, root quaternion, joints) from chunk frames [..., H, 35]."""
     quat = quat_from_euler(chunk[..., 4], chunk[..., 5], chunk[..., 3])
@@ -108,13 +129,14 @@ def state_qpos(state):
 class ShardWriter:
     """Accumulates examples per split and writes shards of `size` examples: <root>/<split>/<k:03d>_<file>.npy."""
 
-    def __init__(self, root, size=20000):
+    def __init__(self, root, size=20000, files=FILES):
         self.root, self.size = Path(root), int(size)
         self.buffers, self.counts = {}, {}
+        self.files = tuple(files)
 
     def add(self, split, **arrays):
-        buf = self.buffers.setdefault(split, {f: [] for f in FILES})
-        for f in FILES:
+        buf = self.buffers.setdefault(split, {f: [] for f in self.files})
+        for f in self.files:
             buf[f].append(np.asarray(arrays[f]))
         if sum(len(a) for a in buf["state"]) >= self.size:
             self.flush(split)
@@ -126,7 +148,7 @@ class ShardWriter:
                 continue
             k = self.counts.get(name, 0)
             directory = self.root / name; directory.mkdir(parents=True, exist_ok=True)
-            for f in FILES:
+            for f in self.files:
                 np.save(directory / f"{k:03d}_{f}.npy", np.concatenate(buf[f]))
                 buf[f] = []
             self.counts[name] = k + 1
@@ -150,6 +172,17 @@ def load_split(root, split, *, grids=True, keep=None):
         if masks is not None:
             parts = [part[mask] for part, mask in zip(parts, masks)]
         out[f] = np.concatenate(parts) if len(parts) > 1 else np.asarray(parts[0])
+    # optional executed-history files (COS v3 shards): zeros + hist_ok 0 for shards without them (planner-v1 rollouts)
+    if any((directory / f"{k}_hist.npy").exists() for k in shards):
+        hs, ok = [], []
+        for i, k in enumerate(shards):
+            n = len(np.load(directory / f"{k}_state.npy", mmap_mode="r"))
+            m = masks[i] if masks is not None else np.ones(n, bool)
+            if (directory / f"{k}_hist.npy").exists():
+                hs.append(np.load(directory / f"{k}_hist.npy", mmap_mode="r")[m]); ok.append(np.load(directory / f"{k}_histok.npy")[m])
+            else:
+                hs.append(np.zeros((int(m.sum()), HIST, FRAME_DIM), np.float32)); ok.append(np.zeros(int(m.sum()), np.float32))
+        out["hist"] = np.concatenate(hs).astype(np.float32); out["hist_ok"] = np.concatenate(ok).astype(np.float32)
     return out
 
 

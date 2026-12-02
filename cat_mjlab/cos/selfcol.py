@@ -33,14 +33,19 @@ def _seg_seg(p1, q1, p2, q2, eps=1e-9):
     d1, d2, r = q1 - p1, q2 - p2, p1 - p2
     a = (d1 * d1).sum(-1); e = (d2 * d2).sum(-1); f = (d2 * r).sum(-1)
     c = (d1 * r).sum(-1); b = (d1 * d2).sum(-1)
+    # gradient-safe: the denominators of unselected torch.where branches are replaced by 1 (not clamped to eps), so
+    # zero-length segments (spheres) give finite gradients; the values are those of the plain formula
     denom = a * e - b * b
-    s = torch.where(denom > eps, ((b * f - c * e) / denom.clamp_min(eps)).clamp(0, 1), torch.zeros_like(a))
-    t = (b * s + f) / e.clamp_min(eps)
+    one = torch.ones_like(a)
+    s = torch.where(denom > eps, ((b * f - c * e) / torch.where(denom > eps, denom, one)).clamp(0, 1), torch.zeros_like(a))
+    t = torch.where(e > eps, (b * s + f) / torch.where(e > eps, e, one), torch.zeros_like(a))
     t_c = t.clamp(0, 1)
-    s = torch.where((t < 0) | (t > 1), ((b * t_c - c) / a.clamp_min(eps)).clamp(0, 1), s)
+    s = torch.where(((t < 0) | (t > 1)) & (a > eps), ((b * t_c - c) / torch.where(a > eps, a, one)).clamp(0, 1),
+                    torch.where(a > eps, s, ((-c) * 0).clamp(0, 1)))
     t = t_c
     c1 = p1 + d1 * s[..., None]; c2 = p2 + d2 * t[..., None]
-    return (c1 - c2).norm(dim=-1)
+    sq = ((c1 - c2) ** 2).sum(-1)
+    return torch.where(sq > 1e-16, torch.where(sq > 1e-16, sq, one).sqrt(), torch.zeros_like(sq))
 
 
 class SelfCollision:
@@ -103,17 +108,22 @@ class SelfCollision:
 
     def pair_separation(self, qpos, pairs=None):
         """[N, P] separation per pair (negative = penetration)."""
-        pairs = self.pairs if pairs is None else pairs
         world, _ = self.G.primitives(qpos)
+        return self.separation_world(world, pairs)
+
+    def separation_world(self, world, pairs=None):
+        """[N, P] separation per pair from world primitives (G.primitives(qpos)[0]: centers, rotations, endpoints)."""
+        pairs = self.pairs if pairs is None else pairs
         c = self.G.compiled
         cen, rot, ends = world["centers"], world["rotations"], world["endpoints"]
         rad, half = c["radii"], c["half_sizes"]
-        N = len(qpos)
+        dev = cen.device
+        N = len(cen)
         if not torch.is_tensor(pairs):
-            pairs = torch.tensor(pairs, device=qpos.device, dtype=torch.long)
-        out = torch.empty((N, len(pairs)), device=qpos.device)
+            pairs = torch.tensor(pairs, device=dev, dtype=torch.long)
+        out = torch.empty((N, len(pairs)), device=dev)
         K = {"sphere": 0, "capsule": 1, "box": 2}
-        kid = torch.tensor([K[k] for k in self.kind], device=qpos.device)
+        kid = torch.tensor([K[k] for k in self.kind], device=dev)
         ki, kj = kid[pairs[:, 0]], kid[pairs[:, 1]]
         # order each pair so that kind(i) <= kind(j)
         swap = ki > kj

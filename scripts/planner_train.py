@@ -71,13 +71,23 @@ def main(argv=None):
                    help="E1-LF2: bank manifest with a start and goal per scene; with --goal-mode chord the examples of other "
                         "sources (planner-v1 rollouts, meta[:, 0] = bank scene index) get the chord goal of their scene's "
                         "start->goal line")
+    # natural motion (docs/cos_natural_motion.md, S3)
+    p.add_argument("--hist", type=int, default=0, help="executed-history prefix frames (3 = t0-0.3/-0.2/-0.1 s); 0 = off")
+    p.add_argument("--hist-dropout", type=float, default=0.3, help="share of examples trained with the history unknown")
+    p.add_argument("--aux", default="", help="kinematic auxiliary losses, e.g. 'vel0=0.5,deriv=0.5,skate=0.05,self=0.05,"
+                                             "clear=0.05' (cat_mjlab/planner/aux_losses.py); empty = off")
+    p.add_argument("--aux-batch", type=int, default=128, help="examples of each batch the auxiliary losses use")
+    p.add_argument("--aux-margin", type=float, default=0.02)
+    p.add_argument("--selfcol-calib", type=Path, help="self-collision calibration json (per-pair slack)")
+    p.add_argument("--max-minutes", type=float, default=0,
+                   help="stop cleanly after this many minutes (saving resume.pt) so a chained job continues; 0 = no limit")
     args = p.parse_args(argv)
     import torch
     import mujoco
     from cat_mjlab.model import assemble_training_xml
     from cat_mjlab.planner.data import drop_stopped, load_split
     from cat_mjlab.planner.metrics import ChunkScorer
-    from cat_mjlab.planner.model import FlowPlanner, Normalizer, flow_loss, sample
+    from cat_mjlab.planner.model import FlowPlanner, Normalizer, cond_state, flow_loss, sample
     torch.manual_seed(args.seed); np.random.seed(args.seed)
     args.out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
@@ -117,10 +127,15 @@ def main(argv=None):
     device = torch.device(args.device)
     norm = Normalizer(train["state"], train["goal"], train["chunk"]).to(device)
     cpu = {k: torch.as_tensor(v) for k, v in train.items()}       # grids stay uint8 in host memory
-    model = FlowPlanner(args.width, args.layers).to(device)
+    config = dict(width=args.width, layers=args.layers) | (dict(hist=args.hist) if args.hist else {})
+    if args.hist and "hist" not in train:
+        raise ValueError("--hist needs shards with hist/histok files (scripts/cos_planner_data.py --hist)")
+    H_N = args.hist
+    cst = lambda b: cond_state(norm, b["state"], b.get("hist"), b.get("hist_ok"), H_N)
+    model = FlowPlanner(**config).to(device)
     if args.init:
         ck = torch.load(args.init, map_location="cpu", weights_only=True)
-        if ck["config"] != dict(width=args.width, layers=args.layers):
+        if ck["config"] != config:
             raise ValueError(f"--init has config {ck['config']}")
         model.load_state_dict(ck["model"]); norm.load_state_dict(ck["norm"])
         print(json.dumps(dict(init=str(args.init), init_step=ck.get("step"))), flush=True)
@@ -130,7 +145,15 @@ def main(argv=None):
     params = sum(q.numel() for q in model.parameters())
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay, betas=(0.9, 0.99))
     sched = lambda step: min(1., (step + 1) / args.warmup) * 0.5 * (1 + math.cos(math.pi * min(1., step / args.steps)))
-    scorer = ChunkScorer(mujoco.MjModel.from_xml_string(assemble_training_xml()), device)
+    mj_model = mujoco.MjModel.from_xml_string(assemble_training_xml())
+    scorer = ChunkScorer(mj_model, device)
+    aux = None
+    if args.aux:
+        from cat_mjlab.planner.aux_losses import AuxLosses
+        weights = {k: float(v) for k, v in (kv.split("=") for kv in args.aux.split(","))}
+        calib = str(args.selfcol_calib) if args.selfcol_calib else None
+        aux = AuxLosses(mj_model, norm, device, weights=weights, margin=args.aux_margin, calib=calib)
+        print(json.dumps(dict(aux=weights, aux_batch=args.aux_batch, selfcol_calib=str(args.selfcol_calib))), flush=True)
     rng = np.random.default_rng(args.seed)
     vsel = rng.choice(len(val["state"]), min(256, len(val["state"])), replace=False)
     vb = to_torch(val, device, vsel)
@@ -148,30 +171,63 @@ def main(argv=None):
                 break
             b = to_torch(val, device, sel)
             torch.manual_seed(1000 + i)
-            losses.append(float(flow_loss(m, norm.norm("chunk", b["chunk"]), norm.norm("state", b["state"]),
+            losses.append(float(flow_loss(m, norm.norm("chunk", b["chunk"]), cst(b),
                                           norm.norm("goal", b["goal"]), b["grid"], scene_dropout=0.0)))
         return float(np.mean(losses))
 
     def quick_eval(m):
         out = {}
         for use_scene in (True, False):
-            x = sample(m, norm.norm("state", vb["state"]), norm.norm("goal", vb["goal"]), vb["grid"], use_scene=use_scene, samples=4)
+            x = sample(m, cst(vb), norm.norm("goal", vb["goal"]), vb["grid"], use_scene=use_scene, samples=4)
             s = scorer.score(norm.denorm("chunk", x), vb["grid"], vb["goal"])
             key = "scene" if use_scene else "blind"
             out[f"{key}_collision_free"] = round(float((s["min_clear"] >= -0.01).float().mean()), 3)
             out[f"{key}_goal_err_m"] = round(float(s["goal_err"].mean()), 3)
         return out
 
+    def save_all(step):
+        torch.save(dict(schema="wbp-planner-v1", model=ema.state_dict(), norm=norm.state_dict(), config=config, step=step,
+                        args={k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()}), args.out / "planner.pt")
+        tmp = args.out / "resume.pt.tmp"
+        torch.save(dict(model=model.state_dict(), ema=ema.state_dict(), opt=opt.state_dict(), norm=norm.state_dict(),
+                        step=step, rng=rng.bit_generator.state, torch_rng=torch.get_rng_state(),
+                        cuda_rng=torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None), tmp)
+        tmp.replace(args.out / "resume.pt")
+
+    start = 0
+    if (args.out / "resume.pt").exists():
+        rk = torch.load(args.out / "resume.pt", map_location="cpu", weights_only=False)
+        model.load_state_dict(rk["model"]); ema.load_state_dict(rk["ema"]); opt.load_state_dict(rk["opt"])
+        norm.load_state_dict(rk["norm"]); rng.bit_generator.state = rk["rng"]; torch.set_rng_state(rk["torch_rng"])
+        if rk.get("cuda_rng") is not None and torch.cuda.is_available():
+            torch.cuda.set_rng_state_all(rk["cuda_rng"])
+        start = rk["step"] + 1
+        print(json.dumps(dict(resumed_from_step=rk["step"])), flush=True)
+        if start > args.steps:
+            print("TRAIN DONE " + json.dumps(dict(steps=args.steps, already=True)), flush=True)
+            return
+
     model.train()
     t0, last = time.time(), time.time()
-    running = []
-    for step in range(args.steps + 1):
+    running, running_aux = [], {}
+    for step in range(start, args.steps + 1):
         for group in opt.param_groups:
             group["lr"] = args.lr * sched(step)
         idx = torch.as_tensor(rng.integers(0, len(train["state"]), args.batch))
         b = batch(idx)
-        loss = flow_loss(model, norm.norm("chunk", b["chunk"]), norm.norm("state", b["state"]), norm.norm("goal", b["goal"]),
-                         b["grid"], scene_dropout=args.scene_dropout)
+        if H_N:
+            b["hist_ok"] = b["hist_ok"] * (torch.rand(len(idx), device=device) >= args.hist_dropout).float()
+        x1n = norm.norm("chunk", b["chunk"])
+        if aux is None:
+            loss = flow_loss(model, x1n, cst(b), norm.norm("goal", b["goal"]), b["grid"], scene_dropout=args.scene_dropout)
+        else:
+            loss, x1_hat, tt = flow_loss(model, x1n, cst(b), norm.norm("goal", b["goal"]), b["grid"],
+                                         scene_dropout=args.scene_dropout, return_x1_hat=True)
+            na = min(args.aux_batch, len(idx))
+            la, parts = aux(x1_hat[:na], x1n[:na], tt[:na], b["state"][:na], b["grid"][:na])
+            loss = loss + la
+            for k, v in parts.items():
+                running_aux.setdefault(k, []).append(v)
         opt.zero_grad(set_to_none=True)
         loss.backward()
         grad = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -183,15 +239,18 @@ def main(argv=None):
         if step % args.log_every == 0:
             rate = args.log_every / max(1e-6, time.time() - last); last = time.time()
             print(json.dumps(dict(step=step, loss=round(float(np.mean(running)), 4), grad=round(float(grad), 3),
-                                  lr=round(args.lr * sched(step), 6), steps_per_s=round(rate, 1))), flush=True)
-            running = []
+                                  lr=round(args.lr * sched(step), 6), steps_per_s=round(rate, 1),
+                                  **{"aux_" + k: round(float(np.mean(v)), 4) for k, v in running_aux.items()})), flush=True)
+            running, running_aux = [], {}
         if step % args.eval_every == 0 and step > 0 or step == args.steps:
             ema.eval()
             record = dict(step=step, val_loss=round(val_loss(ema), 4), **quick_eval(ema), minutes=round((time.time() - t0) / 60, 1))
             print("EVAL " + json.dumps(record), flush=True)
-            torch.save(dict(schema="wbp-planner-v1", model=ema.state_dict(), norm=norm.state_dict(),
-                            config=dict(width=args.width, layers=args.layers), step=step, args={k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()}),
-                       args.out / "planner.pt")
+            save_all(step)
+        if args.max_minutes and (time.time() - t0) / 60 > args.max_minutes and step < args.steps:
+            save_all(step)
+            print("TRAIN PAUSED " + json.dumps(dict(step=step, minutes=round((time.time() - t0) / 60, 1))), flush=True)
+            return
     print("TRAIN DONE " + json.dumps(dict(steps=args.steps, minutes=round((time.time() - t0) / 60, 1))), flush=True)
 
 

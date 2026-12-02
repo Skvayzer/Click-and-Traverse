@@ -17,7 +17,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
-FAMS = ("duck", "crawl", "high_step", "sideways", "arms_in", "arms_tucked", "arms_raised", "detour", "multi")
+FAMS = ("duck", "crawl", "high_step", "sideways", "arms_in", "arms_tucked", "arms_raised", "detour", "multi", "open")
 SPLIT = {"train": "train", "val": "test", "test": "cos_test"}
 SCENE0 = 1_000_000
 A = None
@@ -63,18 +63,24 @@ def one(job):
     rng = np.random.default_rng(seed)
     d = np.load(Path(folder) / "motions" / f"{s['window']}.npz")
     trajs = [(0, d["M"].astype(np.float64))]
-    if "tracked" in d.files and s.get("tracked_clear") is not None and s["tracked_clear"] >= 0.03:
+    if not A.no_tracked and "tracked" in d.files and s.get("tracked_clear") is not None and s["tracked_clear"] >= 0.03:
         trajs.append((1, d["tracked"].astype(np.float64)))
     out = []
     span = H * STRIDE
     local = cell_centres().reshape(-1, 3)
+    fam = s["family"]
+    every = A.fam_every.get(fam, 10)
+    per = A.fam_per_traj.get(fam, A.per_traj)
     for world, q in trajs:
         T = len(q)
-        t0s = np.arange(0, T - span - 1, 10)
+        t0s = np.arange(0, T - span - 1, every)
         ok = [t for t in t0s if any(t <= b + 50 and t + span >= a - 50 for a, b in s["event_frames"])]
+        if fam in A.pre_event:                      # upright approach: starts 0.3-1.2 s before the event
+            ok += [t for a, b in s["event_frames"] for t in range(max(0, a - 60), max(0, a - 14), 5) if t < T - span - 1]
+            ok = sorted(set(ok))
         if not ok:
             continue
-        ok = rng.permutation(ok)[:A.per_traj] if split != "cos_test" else rng.permutation(ok)[:A.per_traj_test]
+        ok = rng.permutation(ok)[:per] if split != "cos_test" else rng.permutation(ok)[:A.per_traj_test]
         qv = qvel_of(q)
         qt = torch.as_tensor(q[:, None], dtype=torch.float64); vt = torch.as_tensor(qv[:, None], dtype=torch.float64)
         st = np.stack((np.sort(ok), np.zeros(len(ok), int)), 1)
@@ -88,7 +94,12 @@ def one(job):
                          np.full(len(st), world), st[:, 0], np.full(len(st), 10),
                          np.full(len(st), 0 if split == "train" else 1)], 1)
         pose = torch.cat((origin, yaw[:, None]), 1).numpy()
-        out.append(dict(grid=grid, state=state.numpy(), chunk=chunk.numpy(), goal=goal.numpy(), meta=meta, pose=pose))
+        rec = dict(grid=grid, state=state.numpy(), chunk=chunk.numpy(), goal=goal.numpy(), meta=meta, pose=pose)
+        if A.hist:
+            from cat_mjlab.planner.data import history
+            h, hok = history(qt, st)
+            rec.update(hist=h.numpy(), histok=hok.numpy())
+        out.append(rec)
     return SPLIT[split], out
 
 
@@ -98,9 +109,20 @@ def main():
     ap.add_argument("--jobs", type=int, default=12); ap.add_argument("--per-traj", type=int, default=6)
     ap.add_argument("--per-traj-test", type=int, default=3); ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--ref-index", help="scene_index.json of a reference build: pair scene ids and seeds by scene name")
+    # natural motion (docs/cos_natural_motion.md, S2/S3); defaults = the C2 build
+    ap.add_argument("--no-tracked", action="store_true", help="drop the re-anchored SONIC tracked rollouts (world 1)")
+    ap.add_argument("--hist", action="store_true", help="also write the executed-history prefix (hist, histok files)")
+    ap.add_argument("--fam-per-traj", default="", help="per-family chunks per trajectory, e.g. high_step=24,crawl=24")
+    ap.add_argument("--fam-every", default="", help="per-family chunk-start grid (frames), e.g. high_step=2")
+    ap.add_argument("--fam-keep", default="", help="per-family scene keep fraction (deterministic by scene name)")
+    ap.add_argument("--pre-event", default="", help="families that also get upright pre-event starts (comma list)")
+    ap.add_argument("--take-split", help="take -> split json (default SPLITS/take_split.json)")
     a = ap.parse_args()
+    kv = lambda x, t: {k: t(v) for k, v in (p.split("=") for p in x.split(",") if p)}  # noqa: E731
+    a.fam_per_traj, a.fam_every, a.fam_keep = kv(a.fam_per_traj, int), kv(a.fam_every, int), kv(a.fam_keep, float)
+    a.pre_event = set(x for x in a.pre_event.split(",") if x)
     from cat_mjlab.planner.data import ShardWriter, write_info
-    man = json.load(open(a.manifest)); takes = json.load(open(Path(a.splits) / "take_split.json"))
+    man = json.load(open(a.manifest)); takes = json.load(open(a.take_split or (Path(a.splits) / "take_split.json")))
     from cos_splits import take_of
     jobs, index = [], []
     ref = None
@@ -113,6 +135,10 @@ def main():
             s = json.loads(l)
             if not s.get("verified"):
                 continue
+            if s["family"] in a.fam_keep:
+                import hashlib
+                if int(hashlib.md5(s["scene"].encode()).hexdigest()[:8], 16) / 2**32 >= a.fam_keep[s["family"]]:
+                    continue
             sp = takes[take_of(s["clip"])]
             if ref is None:
                 jobs.append((len(index), folder, s, sp, len(index)))
@@ -125,7 +151,8 @@ def main():
         jobs = jobs[:a.limit]
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     json.dump(index, open(out / "scene_index.json", "w"))
-    W = ShardWriter(out, size=20000); n = collections.Counter(); t = time.time()
+    from cat_mjlab.planner.data import FILES
+    W = ShardWriter(out, size=20000, files=FILES + (("hist", "histok") if a.hist else ())); n = collections.Counter(); t = time.time()
     import multiprocessing as mp
     with mp.get_context("fork").Pool(a.jobs, initializer=init, initargs=(a,)) as pool:
         for k, (split, parts) in enumerate(pool.imap_unordered(one, jobs, chunksize=8)):
@@ -137,7 +164,9 @@ def main():
     write_info(out, dict(schema="wbp-planner-data-v2-cos", scene_types=[f"cos_{f}" for f in FAMS], families=FAMS,
                          bucket_offset=100, scene_offset=SCENE0, horizon_frames=20, frame_stride_steps=5, control_dt=0.02,
                          grid=dict(shape=[40, 32, 36], cell=0.05, origin=[-0.5, -0.8, 0.0], sdf_clip=[-0.1, 0.4]),
-                         examples=dict(n), manifest=a.manifest, splits=a.splits, ref_index=a.ref_index))
+                         examples=dict(n), manifest=a.manifest, splits=a.splits, ref_index=a.ref_index,
+                         natural=dict(no_tracked=a.no_tracked, hist=a.hist, fam_per_traj=a.fam_per_traj, fam_every=a.fam_every,
+                                      fam_keep=a.fam_keep, pre_event=sorted(a.pre_event), take_split=a.take_split)))
     print("DONE", dict(n), f"{time.time() - t:.0f}s", flush=True)
 
 

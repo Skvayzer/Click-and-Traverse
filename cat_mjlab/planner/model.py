@@ -48,13 +48,35 @@ def time_embedding(t, dim):
     return torch.cat((angle.sin(), angle.cos()), -1)
 
 
+def cond_dim(hist=0):
+    """Width of the (normalized) state vector the planner is conditioned on: the 67 state features, plus with an executed-
+    history prefix (docs/cos_natural_motion.md, S3) `hist` past frames [hist, 35] (chunk frame, normalized with the chunk
+    normalizer's first frame) and a 1/0 flag (history known / unknown)."""
+    return STATE_DIM + (hist * FRAME_DIM + 1 if hist else 0)
+
+
+def cond_state(norm, state, hist=None, hist_ok=None, n_hist=0):
+    """Normalized conditioning state [B, cond_dim(n_hist)] from raw state [B, 67] and history [B, n_hist, 35] (raw chunk-frame
+    features; hist_ok [B] 1/0). hist=None with n_hist > 0: history unknown (zeros, flag 0)."""
+    s = norm.norm("state", state)
+    if not n_hist:
+        return s
+    b = len(state)
+    if hist is None:
+        return torch.cat((s, torch.zeros(b, n_hist * FRAME_DIM + 1, device=s.device, dtype=s.dtype)), -1)
+    ok = torch.ones(b, device=s.device, dtype=s.dtype) if hist_ok is None else hist_ok.to(s.dtype)
+    h = (hist - norm.chunk_mean[0]) / norm.chunk_std[0]
+    return torch.cat((s, h.reshape(b, -1) * ok[:, None], ok[:, None]), -1)
+
+
 class FlowPlanner(nn.Module):
-    def __init__(self, width=256, layers=6, heads=8):
+    def __init__(self, width=256, layers=6, heads=8, hist=0):
         super().__init__()
         self.width = width
+        self.hist = int(hist)
         self.scene = SceneEncoder(width)
         self.null_scene = nn.Parameter(torch.zeros(1, 20, width))
-        self.cond = nn.Sequential(nn.Linear(STATE_DIM + GOAL_DIM, width), nn.GELU(), nn.Linear(width, width))
+        self.cond = nn.Sequential(nn.Linear(cond_dim(self.hist) + GOAL_DIM, width), nn.GELU(), nn.Linear(width, width))
         self.time = nn.Sequential(nn.Linear(width, width), nn.GELU(), nn.Linear(width, width))
         self.frame_in = nn.Linear(FRAME_DIM, width)
         self.frame_pos = nn.Parameter(torch.zeros(1, H, width))
@@ -82,14 +104,19 @@ class FlowPlanner(nn.Module):
         return self.out(h[:, -x.shape[1]:])
 
 
-def flow_loss(model, x1, state, goal, grid, scene_dropout=0.15):
+def flow_loss(model, x1, state, goal, grid, scene_dropout=0.15, return_x1_hat=False):
+    """Rectified-flow loss. With return_x1_hat: (loss, x1_hat, t), x1_hat = x_t + (1 - t) v the denoised estimate of the
+    chunk (normalized) for the kinematic auxiliary losses (cat_mjlab/planner/aux_losses.py)."""
     b = len(x1)
     x0 = torch.randn_like(x1)
     t = torch.sigmoid(torch.randn(b, device=x1.device))          # logit-normal: more weight to mid times
     xt = (1 - t[:, None, None]) * x0 + t[:, None, None] * x1
     use_scene = torch.rand(b, device=x1.device) >= scene_dropout
     v = model(xt, t, state, goal, model.scene_tokens(grid, use_scene))
-    return ((v - (x1 - x0)) ** 2).mean()
+    loss = ((v - (x1 - x0)) ** 2).mean()
+    if not return_x1_hat:
+        return loss
+    return loss, xt + (1 - t[:, None, None]) * v, t
 
 
 @torch.no_grad()
