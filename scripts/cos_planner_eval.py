@@ -30,7 +30,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
-FAMS = ("duck", "crawl", "high_step", "sideways", "arms_in", "arms_tucked", "arms_raised", "detour", "multi")
+FAMS = ("duck", "crawl", "high_step", "sideways", "arms_in", "arms_tucked", "arms_raised", "detour", "multi", "open")
 
 
 def boxes_local(boxes, origin, yaw):
@@ -154,6 +154,8 @@ def main():
     ap.add_argument("--goal-mode", choices=("ref", "chord", "chord_keep"), default="ref")
     ap.add_argument("--scenes-manifest", help="take boxes and grids from this scene set (same scene names)")
     ap.add_argument("--check-grid", action="store_true", help="report recomputed-vs-stored grid difference")
+    ap.add_argument("--cos-splits", default="cos_test",
+                    help="comma list of planner-data splits to evaluate (S3 rare-family gate: 'cos_test,test' = test + val takes)")
     ap.add_argument("--natural", action="store_true",
                     help="natural-motion S3 gates on the chosen chunk, Catmull-Rom upsampled to 50 Hz from the start pose: "
                          "planned skate (m/s, height-weighted, cos_v3.motion_gates), self-penetration (calibrated excess > "
@@ -174,7 +176,10 @@ def main():
     G = ExactGeometry(); scorer = ChunkScorer(mujoco.MjModel.from_xml_string(assemble_training_xml()), dev)
     rng = np.random.default_rng(a.seed)
     # ---- COS situations (stratified by family)
-    cos = load_split(a.cos_data, "cos_test")
+    parts = [load_split(a.cos_data, sp) for sp in a.cos_splits.split(",")]
+    keys = set.intersection(*[set(p_) for p_ in parts])
+    cos = {k: np.concatenate([p_[k] for p_ in parts]) for k in keys}
+    cos_split_tag = np.concatenate([np.full(len(p_["state"]), i) for i, p_ in enumerate(parts)])
     fam = cos["meta"][:, 1].astype(int) - 100
     per = a.n_cos // len(FAMS); pick = []
     for f in range(len(FAMS)):
@@ -182,6 +187,7 @@ def main():
     rest = np.setdiff1d(np.arange(len(fam)), pick)
     pick += rng.choice(rest, max(0, min(a.n_cos - len(pick), len(rest))), replace=False).tolist()
     pick = np.sort(np.array(pick)); cos = {k: v[pick] for k, v in cos.items()}; fam = fam[pick]
+    split_tag = cos_split_tag[pick]
     index = json.load(open(Path(a.cos_data) / "scene_index.json"))
     scene_of = [index[int(sid) - 1_000_000]["scene"] for sid in cos["meta"][:, 0]]
     info = dict(goal_mode=a.goal_mode, scenes_manifest=a.scenes_manifest, picked=len(pick))
@@ -297,7 +303,10 @@ def main():
         S = {}
         c = R["cos"]
         def block(mask):
-            d = dict(n=int(mask.sum()))
+            from cos_splits import take_of
+            wins = {scene_of[k].rsplit("__", 1)[0] for k in np.nonzero(mask)[0]}
+            tks = {take_of(w.rsplit("__", 1)[0]) for w in wins}
+            d = dict(n=int(mask.sum()), n_windows=len(wins), n_takes=len(tks), anecdotal=len(tks) <= 3)
             if "plan_skate" in c:
                 d.update(natural_block(c, mask, fam))
             if "exact_clear_chosen" not in c:

@@ -79,6 +79,9 @@ def main(argv=None):
     p.add_argument("--aux-batch", type=int, default=128, help="examples of each batch the auxiliary losses use")
     p.add_argument("--aux-margin", type=float, default=0.02)
     p.add_argument("--selfcol-calib", type=Path, help="self-collision calibration json (per-pair slack)")
+    p.add_argument("--cos-share", type=float, default=0,
+                   help="draw this share of every batch from COS examples (meta source == --goal-source), the rest from the "
+                        "other sources; 0 = uniform over all examples (E1)")
     p.add_argument("--max-minutes", type=float, default=0,
                    help="stop cleanly after this many minutes (saving resume.pt) so a chained job continues; 0 = no limit")
     args = p.parse_args(argv)
@@ -185,6 +188,12 @@ def main(argv=None):
             out[f"{key}_goal_err_m"] = round(float(s["goal_err"].mean()), 3)
         return out
 
+    src = train["meta"][:, 4].astype(int) == args.goal_source
+    cos_idx, oth_idx = np.nonzero(src)[0], np.nonzero(~src)[0]
+    if args.cos_share > 0 and (not len(cos_idx) or not len(oth_idx)):
+        raise ValueError("--cos-share needs both COS and other examples")
+    print(json.dumps(dict(cos_examples=int(len(cos_idx)), other_examples=int(len(oth_idx)), cos_share=args.cos_share)), flush=True)
+
     def save_all(step):
         torch.save(dict(schema="wbp-planner-v1", model=ema.state_dict(), norm=norm.state_dict(), config=config, step=step,
                         args={k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()}), args.out / "planner.pt")
@@ -213,7 +222,12 @@ def main(argv=None):
     for step in range(start, args.steps + 1):
         for group in opt.param_groups:
             group["lr"] = args.lr * sched(step)
-        idx = torch.as_tensor(rng.integers(0, len(train["state"]), args.batch))
+        if args.cos_share > 0:
+            nc = int(round(args.cos_share * args.batch))
+            idx = torch.as_tensor(np.concatenate((cos_idx[rng.integers(0, len(cos_idx), nc)],
+                                                  oth_idx[rng.integers(0, len(oth_idx), args.batch - nc)])))
+        else:
+            idx = torch.as_tensor(rng.integers(0, len(train["state"]), args.batch))
         b = batch(idx)
         if H_N:
             b["hist_ok"] = b["hist_ok"] * (torch.rand(len(idx), device=device) >= args.hist_dropout).float()
