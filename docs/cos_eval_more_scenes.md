@@ -100,7 +100,7 @@ sensitivity row, together with the share of PPO clean episodes that finish after
      - **raw**: any pair deeper than 1 cm. This is the user's rule. It flags 81% of LAFAN1 neutral-walk frames, mostly
        hand sphere vs hip/thigh capsules and torso box vs elbow/wrist, so it is saturated.
      - **calibrated** (primary): any pair deeper than 1 cm + that pair's 99.9th-percentile depth in LAFAN1 neutral
-       walking (144,776 frames; , sha256 prefix 60c913425349fa0b). It is fixed now, before Tier 1.
+       walking (144,776 frames; `audit/selfcol_walk_calibration.json`, sha256 prefix 60c913425349fa0b). It is fixed now, before Tier 1.
    - Reported per episode: self-penetration yes/no, max excess depth and duration, worst pair.
    - Computed for the robot rollout, the commanded reference, and the human motions M of the COS scenes.
    - PPO's simulator models hand–body and leg–leg contact; E5's models none. The comparison is reported with that caveat.
