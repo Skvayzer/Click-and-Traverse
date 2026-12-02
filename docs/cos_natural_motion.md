@@ -152,3 +152,77 @@ Falsifiers: planned skate of S3 cosC >= the data row -> the skate loss does not 
 foot-locking fallback, after telling the PI); cosC not better than wsC -> the COS-construction advantage does not
 survive the cleaned pool; S3 cosC worse than frozen cosC by > 5 pp exact collision -> the natural-motion recipe costs
 avoidance and S4 / the loop must show it is worth it.
+
+## S4 pre-registration (committed before the first S4 training job)
+
+Tracker code: BlinkMimic local branch nat-motion (never pushed), job script `e5nat/s4.sbatch`. CAT side:
+`scripts/nat_bm_export.py` (motions) and `scripts/nat_selfcol_pairs.py` (contact pairs).
+
+Data (`motions_v3B`, cluster `/l/.../cos/natural/s4/motions_v3B`): one file per unique window with >= 1 kept scene of the
+S2-B pool, split by take_split_v3. Train has 1,291 windows (1.61 h). Val has 70 and test has 144. Train also gets these
+augmented copies:
+- `__kf` (208 windows, 0.25 h): a 30 % draw of windows, sampled at 10 Hz and Catmull-Rom upsampled in the planner's 35-d
+  pose space. This is exactly the closed loop's reconstruction of a chunk; joint error median 0.08 rad, p90 0.20 rad.
+- `__kk` (206 windows, 0.26 h): half of that draw also gets 1 s replan kinks. Each kink sets a new offset of
+  +-3 cm x/y and +-5 deg yaw (redrawn each time, not accumulated), blended in over 0.10-0.25 s. The largest
+  frame-to-frame pelvis velocity jump has median 0.19 m/s and p90 0.31 m/s.
+- `__sl` (142 windows, 0.29 h): open walks slowed to a mean pelvis speed of U[0.25, 0.5] m/s; the slow-down factor is
+  at most 2.5.
+
+Total train is 2.41 h. The frozen unified trackers used 3,045 windows (3.34 h) of motions_v1. No test-200 take and no
+val-R take is in train (asserted by the exporter and checked: 0 of 200, 0 of 83).
+
+Recipe: the frozen unified recipe (PRESET[main], 7000 iterations, ckpt every 500, the same BM_* environment), plus:
+- Self-collision as hard contacts: 382 explicit MuJoCo pairs, margin 0, between non-adjacent proxy primitives. These are
+  the evaluation rule's pairs whose calibrated tolerance is the bare 1 cm, i.e. they never overlap in LAFAN1 neutral
+  walking. The 97 pairs the conservative proxy overlaps in normal walking (elbow-torso, hand-hip, ...) stay contact-free.
+  A per-pair tolerance is not possible: MuJoCo ignores a gap above the margin, and mujoco_warp rejects non-zero pair
+  margins with MULTICCD.
+- Actuation-latency DR: per step and world, the previous target holds for k ~ U{0..4} physics substeps, i.e. 0-20 ms.
+  Deviation from the planned 20-40 ms: the recipe's observation pipeline is stateless (needed for the CUDA-graph
+  masked reset), and the world model sees only (a, a_prev). A longer latency would be an unmodelled mismatch between
+  imagination and the simulator.
+- Smoothness setting, swept:
+  - a: action rate -0.1 (default);
+  - b: action rate -0.3, extra arm action rate -0.3, joint acceleration -2.5e-6 per (rad/s^2)^2;
+  - c: action rate -0.5, extra arm action rate -1.0, joint acceleration -1e-5.
+  All terms are multiplied by dt like the rest of the reward, and the reward is shared by the simulator and the world
+  model's imagination.
+
+Checked, not changed:
+- The environment has no action low-pass filter: target = default + joint offset DR + alpha * a.
+- The PD is MuJoCo's implicit position actuator: 10 Hz natural frequency and damping ratio 2 on the reflected armature.
+  Gains are kept for sim-to-real consistency with the frozen trackers.
+
+Evaluation physics is unchanged (no self-collision pairs, no latency), so the S4 trackers are scored in the same
+simulator as the frozen ones.
+
+Sweep and selection (validation only):
+- Settings a, b and c, seed 0. Oracle runs (human reference, `--mode oracle`) on val-R (83 scenes), plus the frozen
+  unified_s0 under the same harness.
+- Eligible if oracle C4-clean >= frozen - 2 pp and fall share <= frozen + 2 pp.
+- Choose the lowest arm-jerk ratio: robot mean |d3q/dt3| over the 14 arm joints divided by the reference's, pooled over
+  scenes. Ties within 5 % go to the higher C4-clean. If none is eligible, use a.
+- Then seeds 1 and 2 of the chosen setting.
+
+Gate S4 (oracle, test-200, 3 seeds pooled; frozen unified_s0-2 reported alongside): arm-jerk ratio <= 1.3 and oracle
+C4-clean >= 90 %.
+
+Then the full loop on test-200:
+- S3 cosC_s{0,1} x S4 seeds {0,1,2} x {0.15, 0.30} m/s with the S1-selected inference config, against the frozen
+  baseline (cosC x unified, W10 base config) and against S3 planners with the frozen trackers. The last comparison
+  separates planner and tracker effects.
+- Metrics: C4-clean and C4-clean + self-collision, contact, hurdle, per family (windows/takes printed; <= 3 takes =
+  anecdotal), and every naturalness metric.
+- Paired bootstrap over scenes.
+
+Predictions:
+- Frozen oracle arm-jerk ratio 1.5-3; S4 a 1.3-2.0; b or c 1.0-1.4, with b or c selected.
+- Oracle C4-clean of the selected setting within +-3 pp of frozen. Less data (2.4 h vs 3.3 h) may cost 1-4 pp on rare
+  families.
+- About even odds of passing the gate.
+
+Falsifiers:
+- a, b and c equal in arm jerk (within 10 %): the reward weights do not drive the jitter. It then comes from the
+  observation noise or the policy, not from a missing smoothness cost.
+- The selected setting loses > 5 pp oracle C4-clean: smoothness costs tracking, and the full loop must show it pays off.
