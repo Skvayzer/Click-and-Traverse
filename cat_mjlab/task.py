@@ -75,8 +75,11 @@ class CATTask:
             self.analytic_object_state=analytic_objects.state
         if self.num_envs!=len(self.data.qpos):raise ValueError('Simulation world count differs')
         self.dt=float(_get(config,'ctrl_dt',.02));self.sim_dt=float(_get(config,'sim_dt',.002))
-        if abs(self.dt-.02)>1e-9 or abs(self.sim_dt-.002)>1e-9:raise ValueError('Migration requires CAT 20ms/2ms timing')
-        self.n_substeps=10
+        po=config.get('physics_override') or {}
+        if po:self.sim_dt=float(po.get('timestep',.002))   # opt-in P0 calibration (docs/cos_eval_more_scenes.md)
+        if abs(self.dt-.02)>1e-9 or (abs(self.sim_dt-.002)>1e-9 and not po):raise ValueError('Migration requires CAT 20ms/2ms timing')
+        self.n_substeps=int(round(self.dt/self.sim_dt))
+        if abs(self.n_substeps*self.sim_dt-self.dt)>1e-9:raise ValueError('control period must be a whole number of physics steps')
         if self.model.nq!=36 or self.model.nv!=35 or self.model.nu!=29:raise ValueError('Expected fixed-Dex3 G1 with 29 actuators')
         for index,name in enumerate(JOINT_NAMES):
             if self.model.actuator(name).id!=index or self.model.joint(name).qposadr[0]!=7+index:

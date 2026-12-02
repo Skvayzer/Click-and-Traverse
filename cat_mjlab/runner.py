@@ -1075,6 +1075,28 @@ def _rebalance_bank(bank, args):
         bank.episode_lengths = torch.where(cat, int(length), bank.episode_lengths)
 
 
+def apply_physics_override(model, po):
+    """P0 (docs/cos_eval_more_scenes.md): engine options and joint passive parameters from another simulator's dump.
+    po keys: timestep, integrator, solver, iterations, ls_iterations, tolerance, cone, eulerdamp ('enable'/'disable'),
+    joints {name: {armature, damping, frictionloss}}."""
+    import mujoco
+    o = model.opt
+    for k in ('integrator', 'solver', 'iterations', 'ls_iterations', 'cone'):
+        if k in po:
+            setattr(o, k, int(po[k]))
+    for k in ('timestep', 'tolerance'):
+        if k in po:
+            setattr(o, k, float(po[k]))
+    if po.get('eulerdamp') == 'enable':
+        o.disableflags &= ~int(mujoco.mjtDisableBit.mjDSBL_EULERDAMP)
+    for name, v in (po.get('joints') or {}).items():
+        j = model.joint(name); d = model.jnt_dofadr[j.id]
+        for k in ('armature', 'damping', 'frictionloss'):
+            if k in v:
+                getattr(model, f'dof_{k}')[d] = float(v[k])
+    return model
+
+
 def create_task(args, *, environment_config=None, sim_class=None):
     from cat_ppo.furniture.contrast_preflight import contrast_preflight
     contrast_preflight(args.bank_manifest,
@@ -1090,7 +1112,14 @@ def create_task(args, *, environment_config=None, sim_class=None):
         import mujoco
         from .model import assemble_training_xml
         model = mujoco.MjModel.from_xml_string(assemble_training_xml(hand_body_collision=True))
-    sim = (sim_class or CATSimulation)(args.num_envs, device=args.device, nconmax=args.nconmax, njmax=args.njmax, model=model)
+    po = (environment_config or {}).get('physics_override') or {}
+    if po:                       # opt-in P0 calibration: another simulator's engine options on CAT's robot + PD actuation
+        import mujoco
+        from .model import assemble_training_xml
+        model = model if model is not None else mujoco.MjModel.from_xml_string(assemble_training_xml())
+        apply_physics_override(model, po)
+    sim = (sim_class or CATSimulation)(args.num_envs, device=args.device, nconmax=args.nconmax, njmax=args.njmax, model=model,
+                                       **({'timestep': float(po.get('timestep', .002))} if po else {}))
     goal_cache = getattr(args, 'goal_seed_cache', None) or ((environment_config or {}).get('goal_seed') or {}).get('cache')
     bank = SceneBank(args.bank_manifest, device=args.device, reset_manifest=args.body_collision_resets,
                      collision_manifest=args.body_collision_bank, passage_rewards=getattr(args, "passage_rewards", None),

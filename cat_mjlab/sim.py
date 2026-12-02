@@ -22,13 +22,17 @@ OBS_FIELDS = FK_FIELDS + ("subtree_com", "sensordata", "actuator_force", "cvel",
 
 
 class _PreserveModelOptions:
+    def __init__(self, timestep=.002):
+        self.timestep = timestep
+
     def apply(self, model):
-        if abs(model.opt.timestep - .002) > 1e-12:
+        if abs(model.opt.timestep - self.timestep) > 1e-12:
             raise ValueError("CAT physics must retain its 2 ms timestep")
 
 
 class CATSimulation:
-    def __init__(self, num_envs, *, device="cuda:0", nconmax=64, njmax=256, model=None):
+    def __init__(self, num_envs, *, device="cuda:0", nconmax=64, njmax=256, model=None, timestep=.002):
+        # timestep != 2 ms only for the opt-in P0 physics-override calibration (docs/cos_eval_more_scenes.md)
         import warp as wp
         import mujoco_warp as mjwarp
         from mjlab.sim import Simulation, SimulationCfg
@@ -37,9 +41,9 @@ class CATSimulation:
         self.model = model if model is not None else mujoco.MjModel.from_xml_string(assemble_training_xml())
         if (self.model.nq, self.model.nv, self.model.nu) != (36, 35, 29):
             raise ValueError("Unexpected CAT robot model dimensions")
-        self.model.opt.timestep = .002
+        self.model.opt.timestep = timestep
         original_options = self.option_contract()
-        cfg = SimulationCfg(nconmax=nconmax, njmax=njmax, mujoco=_PreserveModelOptions())
+        cfg = SimulationCfg(nconmax=nconmax, njmax=njmax, mujoco=_PreserveModelOptions(timestep))
         self.backend = Simulation(num_envs=self.num_envs, cfg=cfg, model=self.model, device=device)
         # Tensor views below use Torch's current stream. Launch Warp on that
         # same stream; relying on implicit synchronization races PD targets.

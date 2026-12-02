@@ -114,6 +114,10 @@ def main():
                         "never sampled): several evaluations then share one GPU")
     p.add_argument("--diagnose", type=Path, help="write per-episode failure diagnostics (first contact region/obstacle, progress, "
                    "velocity, heading, stall, clearance, crouch and foot lift near obstacles) to this JSON file")
+    p.add_argument("--physics-override", type=Path, default=None,
+                   help="P0 calibration (docs/cos_eval_more_scenes.md): JSON of engine options (timestep, integrator, solver, "
+                        "iterations, ls_iterations, tolerance, cone, eulerdamp, joints) applied to the simulator; the policy keeps "
+                        "its own PD actuation. Default: CAT physics unchanged")
     p.add_argument("--start-replay", type=Path, help="DIR of <scene>_<k>.npz (qpos[0]): episode k of every scene starts there "
                    "(zero velocity); the same starts for every policy (docs/fullpath_plan.md, S3)")
     p.add_argument("--fullpath-plans", type=Path, help="DIR of full-path oracle plans <scene>_<k>.npz: tracker v2 worlds follow the "
@@ -152,6 +156,10 @@ def main():
         p.error("an .npz policy needs --env-from <a .pt checkpoint> for the task")
     contract = torch.load(args.env_from or args.checkpoint, map_location="cpu", weights_only=True, mmap=True)["contract"]
     env = copy.deepcopy(contract["environment_config"])
+    if args.physics_override is not None:
+        env["physics_override"] = json.loads(args.physics_override.read_text())
+        print(json.dumps(dict(physics_override={k: v for k, v in env["physics_override"].items() if k != "joints"},
+                              joints=len(env["physics_override"].get("joints", {})))), flush=True)
     if archive:
         env["sdf_rate_obs"] = False; env.pop("tracker", None)
     env.pop("side_gap_curriculum", None)                 # standard CAT starts, every width
