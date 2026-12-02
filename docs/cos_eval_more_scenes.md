@@ -192,6 +192,27 @@ continue unless a gate fails (P0 fail → only the cross-simulator claims are fl
 - **Cluster:** ws-ia, at most 2 running jobs shared with the video delegate (which has priority); memory ≤ 40 GB per job;
   several runs per GPU job via run lists.
 
+### 7.1 The "before" row: exact reproduction of the unchanged W10 system
+
+A separate natural-motion effort (inference fixes, data cleaning, planner and tracker retrains) uses the Tier 1 numbers of
+this registration as its "before" row. They are reproduced exactly from:
+- **Code:** `~/blinkmimic_eval`, branch `e5-eval`. Tier 1 runs started at `f9b77b4` or `cbd0ded`; the first line of each
+  run log prints the commit (`code=...`). The closed loop is the same at both commits: `cbd0ded` only adds the opt-in
+  `--dump_model`. The job scripts are committed at `253a45a`. Run with `e5eval/runlist.sh LIST` (or `e5eval/run.sh` for one line).
+- **Run lists (frozen):** `/l/users/konstantin.smirnov/cos/e5_eval/lists/t1_*.txt`. Each line holds the run name, planner
+  path, tracker path, speed, seed, scene manifest and flags.
+- **Planners:** `/l/users/artem.voronov/rss_exp/e1/train_lf/{cosC,wsC,v1C,nocfC}_s{0,1}/train/planner.pt` (p0, p1).
+- **Trackers:** `/l/users/artem.voronov/rss_exp/e5/tracker/unified_s{0,1,2}/ckpt_007000.pt` (t0, t1, t2).
+- **Model pairs:** the 6 pairs p{0,1} × t{0,1,2}.
+- **Seed:** 7 for every run, keyed per scene (`--rng scene`).
+- **Loop flags:** `--mode planner --rtc 1 --dt 1.0 --guide geodesic --geo_inflate 0.25 --score_batch 8000`.
+- **Harness fixes:** `--fix_quat --fix_contact_mask --geo_bounds scene --geo_near geodesic --rng scene --save_ref`.
+  These are bug fixes in the harness, not changes to the system. Gate 0 measured them as n.s. on test-200 (§2).
+- **Scorer:** `tools/e5_score_shared.py` with `--cap_s` per §3 and the self-penetration calibration file
+  `audit/selfcol_walk_calibration.json` (sha256 prefix 60c913425349fa0b).
+- **Checkpoint hashes:** `audit/ckpt_sha256.txt`, written by the first analysis job, so a later overwrite of a colleague
+  checkpoint can be detected.
+
 ## 8. Dropped (need training) or not available
 
 - cosC-pure.
@@ -201,4 +222,5 @@ continue unless a gate fails (P0 fail → only the cross-simulator claims are fl
 
 ## 9. Change log
 
-- 2026-12-02 — registered (this commit).
+- 2026-12-02 — registered (6a382b6).
+- 2026-12-02 — §7.1 added: the exact commit, run lists, checkpoints, seeds and flags of the Tier 1 "before" row (records only, nothing changed).
