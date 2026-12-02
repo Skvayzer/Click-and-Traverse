@@ -116,3 +116,36 @@ Gate S1: relative change of J <= -70 %, of SC <= -50 %, C4-clean difference with
 Predictions: c1ref/c1robot cut J by 50-80 % (the 0.38 m/s replan jump is mostly the one-sided start tangent and the
 keyframe-0 offset); best-of-K self term cuts SC by 20-50 %; C changes by less than 2 pp. Falsifier: J reduction < 30 %
 with the stitching flags means the jump is not a stitching artefact.
+
+## S3 pre-registration (committed before the first S3 training job)
+
+Data (option B pool, local build `~/nat_data/natural/v3B` -> cluster `/l/.../cos/natural/s3/data/{cos,nocf,ws}`): 7,985
+scenes (304 open walks: the 118 strict + 186 more that B admits, none overlapping a strict window); planner shards with
+`--no-tracked --hist --per-traj 12 --fam-per-traj high_step=24,crawl=24,open=16 --fam-every high_step=2,crawl=2
+--pre-event high_step --fam-keep arms_*=0.33`: train 42,850 / val 1,735 / test 3,779 examples per arm, identical scene
+names and chunk starts in all three arms (nocf / ws via `--ref-index`); train shares: arms 28.9 %, open 9.0 %,
+history known 85 %.
+
+Recipe (identical for cosC, wsC, nocfC; seeds 0 and 1; `hpc/nat_s3_train.sbatch`): E1 mix (the 12 planner-v1 train
+shards + the arm's train shards), COS share 0.5 of every batch (the E1 mix ratio), from scratch (fresh normalizer, no
+warm start), 40k steps, lr 3e-4, warmup 1000, batch 512, EMA 0.999, chord goals on COS, history prefix 3 frames (0.3,
+0.2, 0.1 s; dropout 0.3; unknown on v1 rollouts), auxiliary losses on the denoised estimate weighted by t^2 with weights
+vel0 0.5, deriv 0.2, skate 0.02, self 0.2, clear 0.05 (calibrated on data: data-level terms 0 / 0 / 13.5 / 0.034 / 0,
+a pure 0.3 m/s glide reads skate 12.6, standing 0). 10 Hz keyframes + Catmull-Rom (25 Hz only if the skate / hurdle gate
+fails).
+
+Evaluation (`scripts/cos_planner_eval.py --natural --goal-mode chord`): COS test takes for all families, val + test takes
+pooled for crawl / high_step (unique windows and takes printed; <= 3 takes = anecdotal); K = 4, best-of-K; rows: the six
+S3 planners, the frozen cosC_s0 / s1 (no history), and the data chunks of the same situations.
+
+Gate S3 (unchanged): planned skate median < 0.08 m/s, self-penetration < 1 %, free-space arm raise < 5 %, upright
+high_step open-loop free >= 60 %, and cosC beats wsC (exact collision of the chosen chunk on COS boxes, paired CI of
+cosC - wsC below 0, both seeds).
+
+Predictions: data row planned skate median 0.12-0.18 m/s; S3 cosC 0.06-0.10 m/s (about even odds of < 0.08);
+self-penetration 0.3-1.5 %; free-space arm raise 1-4 %; upright high_step free 55-80 %; cosC - wsC exact collision
+-2 to -6 pp (60 % chance the CI excludes 0); S3 cosC within 3 pp of the frozen cosC on exact collision.
+Falsifiers: planned skate of S3 cosC >= the data row -> the skate loss does not push plans below the data (then the
+foot-locking fallback, after telling the PI); cosC not better than wsC -> the COS-construction advantage does not
+survive the cleaned pool; S3 cosC worse than frozen cosC by > 5 pp exact collision -> the natural-motion recipe costs
+avoidance and S4 / the loop must show it is worth it.
