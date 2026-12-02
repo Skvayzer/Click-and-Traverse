@@ -226,3 +226,28 @@ Falsifiers:
 - a, b and c equal in arm jerk (within 10 %): the reward weights do not drive the jitter. It then comes from the
   observation noise or the policy, not from a missing smoothness cost.
 - The selected setting loses > 5 pp oracle C4-clean: smoothness costs tracking, and the full loop must show it pays off.
+
+### 2026-12-02 ~20:45 Gate S1 (val-R selection): FAILED by the pre-registered rule
+
+Job 347975 ran the full val-R sweep (83 scenes, val takes; cosC_s0 x unified_s0, seed 7, both speeds, 166 episodes per
+config). No config was eligible: every config lost more than 2 pp of C4-clean against base (0.849). By the rule the
+pick is base, so S1 fails its gate. The test-200 stage would have compared base with base, so I cancelled my own job
+after 3 base runs. The W10 test-200 before row comes from the eval delegate's t1_w10t200 list.
+
+Paired val-R differences vs base (scene bootstrap, 95 % CI):
+- **score_side45** (closest miss):
+  - replan jump J -76 % (0.317 -> 0.076 m/s);
+  - robot self-penetration time -54 % [CI of the difference -0.85, -0.30 s];
+  - C4-clean -2.4 pp [-8.4, +3.6];
+  - arm jerk -14 %; skate -10 %.
+- **score**: J -77 %, self-penetration -64 %, C4-clean -6.6 pp [-14.5, +1.2].
+- **rtc**: J -77 %, self-penetration +21 %, C4-clean -2.4 pp [-9.6, +4.8].
+- **c1ref**: J -70 %, C4-clean -3.6 pp [-9.0, +1.8].
+- **cfg 1.0 / 1.5**: C4-clean -13 pp, contact roughly doubled.
+
+Finding: the stitching fixes remove the reference's replan jump (-70 to -78 %), but the robot's own pelvis velocity jump
+at replans was already small (0.061 m/s) and drops at most 15 %. The tracker already filtered the reference jump, so
+it is not what makes the executed motion look unnatural. Arm jerk (robot, ~208 rad/s^3) falls 14-20 % with the
+best-of-K naturalness terms.
+
+Artifacts: natural-motion/s1/ (s1_select.json, s1_valR_paired.{json,csv}, job log).
