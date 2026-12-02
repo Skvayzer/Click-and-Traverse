@@ -292,6 +292,8 @@ def scene_figure(rec, r, old_scene, path, title):
             ax.scatter(P[:, i], P[:, j], s=10 + 60 * W / W.max(), c=PUSH_COL, marker="s", zorder=5, label="field sources")
         paths(ax, ctx, view)
         draw_boxes(ax, new_boxes, view, NEW_COL, label="new PF boxes")
+        if not new_boxes and r.get("boxes_partial"):          # FAIL: show what was fitted before verification failed
+            draw_boxes(ax, r["boxes_partial"], view, "#8a8a8a", ls=":", fill_alpha=0.05, label="partial fit (not verified)")
         draw_arrows(ax, A, view)
         view_limits(ax, ctx, [old_boxes, new_boxes], view)
         zlab = f"Phi slice at {'z' if view == 'top' else 'y'} = {zc if view == 'top' else yc:.2f} m" if r["s1"] is not None else ""
@@ -307,9 +309,10 @@ def scene_figure(rec, r, old_scene, path, title):
           Line2D([], [], color=PUSH_COL, lw=1.5, label="-grad Phi: field push on M"),
           Line2D([], [], color=DEV_COL, lw=1.5, label="M - q: actual deviation")]
     for q in ctx.sig:
-        lab = "conflict volume " + REG_NAME.get(q["region"], q["region"])
+        glob = q["kind"] == "global"
+        lab = "conflict volume " + ("D(M) / blends (whole body)" if glob else REG_NAME.get(q["region"], q["region"]))
         if not any(h.get_label() == lab for h in hs):
-            hs.append(Line2D([], [], color=REG_COL.get(q["region"], "#888"), lw=6, alpha=0.5, label=lab))
+            hs.append(Line2D([], [], color=REG_COL.get("D" if glob else q["region"], "#888"), lw=6, alpha=0.5, label=lab))
     ax.legend(handles=hs, loc="upper left", fontsize=7.5, frameon=False)
     st = rec["status"]
     pfm = rec.get("pf") or {}
@@ -322,7 +325,8 @@ def scene_figure(rec, r, old_scene, path, title):
                    f"M clearance {om.get('m_clear', float('nan')):.3f} m")
         if om.get("hand_raised") or pfm.get("hand_raised"):
             txt.append(f"raised hand to box: old {om.get('hand_box', float('nan')):.2f} m, new {pfm.get('hand_box', float('nan')):.2f} m")
-    ax.text(0, 0.0, "\n".join(txt), fontsize=8, va="bottom", color="#191919")
+    fig.text(0.01, 0.005, "   |   ".join(txt[:2]) + ("\n" + "   |   ".join(txt[2:]) if len(txt) > 2 else ""), fontsize=8.5,
+             va="top", color="#191919")
     fig.suptitle(title, fontsize=12, x=0.01, ha="left", weight="bold")
     fig.savefig(path, dpi=110, bbox_inches="tight")
     plt.close(fig)

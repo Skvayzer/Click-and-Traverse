@@ -250,6 +250,49 @@ CIs are 95% percentile bootstrap over takes (2000 resamples).
 - **F3 explainable.** Among explainable windows (SCENE + FAIL), more than 25% without a verified, valid scene →
   FAIL.
 
-## Comparison results
+## Comparison results (2026-12-02 23:00, frozen generator, `~/nat_data/pfgen/runs/compare`, 312 windows, 0 errors, 287 s)
 
-(to be filled after `~/nat_data/pfgen/runs/compare`)
+Full report with figures: `~/.local/share/openresearch/files/humanoid-protection/pf-obstacles/README.md`
+(`metrics.json` / `metrics.csv`). 95% take-clustered bootstrap CIs.
+
+**Falsifiers**
+
+| | result | verdict |
+|---|---|---|
+| F1 arms_raised | 8/26 = 30.8% of new scenes have the hand > 25 cm from the box | **FAIL** |
+| F2 walks | 40/50 = 80% [69, 91] EMPTY | **FAIL** |
+| F3 explainable windows | 24/162 = 14.8% without a verified scene | pass |
+
+**Predictions**
+
+| | result | held? |
+|---|---|---|
+| P1 | block new 81% [74, 88] vs old best 58% [51, 65], paired +23 pp [12, 34] | yes |
+| P2 | new scenes stop old's D 74% [65, 82] | yes |
+| P3 | old scenes stop new's D* 96% [94, 98] | yes |
+| P4 | proximity new 6.9 cm [6.1, 8.2] vs old 19.4 cm [17.2, 21.7] | yes |
+| P5 | new SCENE on 65% of arms_raised (predicted ≤ 40%); old arm-down blocked 14% (best) | no / yes |
+| P6 | no-event SCENE 30% (predicted 50–85%) | no |
+| P7 | walks EMPTY 80% | yes |
+| P8 | gestures REJECT 0/13, 8 SCENE | yes (the negative control fails, as predicted) |
+| P9 | valid 100% | yes |
+| P10 | runtime mean 12.9 s, max 71.6 s | yes |
+
+Per family, new is ahead on arms_raised, high_step and sideways. Old is ahead on duck (55 vs 76; 7/16 ducks FAIL),
+crawl and multi. The raised hand → box distance is a tie (23.0 vs 22.7 cm).
+
+**Hand check: 20 of the 30 no-event scenes.**
+- Motion: 2 avoidance-like, 9 turns, 5 gestures, 4 style.
+- Box plausible: 2 yes, 2 partly, 16 no.
+
+**Post-hoc (not pre-registered):**
+- F2 breakdown: 4 of the 10 walk false positives have stylized names. Plain-named walks are 33/39 = 85% EMPTY.
+- Duck FAILs: the support placement in `posts_for` failed. The variant `edge_support=True` (a wall-panel support at
+  one slab edge) changes the results on the same windows as follows. Generation is otherwise unchanged, and the
+  default stays False.
+  - F3 share: 1.2%.
+  - Duck block rate: 99%.
+  - All COS windows block rate: 96%.
+  - F1: 28.6%.
+  - F2: still 80%.
+  - Run `~/nat_data/pfgen/runs/compare_posthoc_edge`.

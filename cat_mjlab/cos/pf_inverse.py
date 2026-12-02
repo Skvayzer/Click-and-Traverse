@@ -66,6 +66,7 @@ HP = dict(
     seed_reach=0.15,       # m, a box seed = conflict-blob voxels within this of the blob's strongest field voxel
     pen_block=MIN_PEN,     # m, a counterfactual is blocked if it penetrates a box by more than this
     max_yaw_relax=np.deg2rad(110),  # larger torso-vs-path angles (walking backwards) are not relaxed
+    edge_support=False,    # POST-HOC variant (after the comparison): wall-panel support of slabs when posts fail
     arm_mode="median",     # arm relaxation target: the window's own joint-wise median arm ("median") or D*'s mean ("dmean")
 )
 # Body parts each counterfactual relaxes (proxy regions: 0 feet, 1 legs, 2 trunk, 3 head, 4 arms, 5 hands); only these
@@ -624,6 +625,33 @@ def posts_for(f, yaw, MB, others, hp=HP):
           post(f[1] - r, f[3] - r, f[5])]
     if _clear(MB, ps).min() >= hp["clear_target"]:
         return f, ps
+    if hp.get("edge_support"):
+        return edge_support(f, yaw, MB, others, hp)
+    return None
+
+
+def edge_support(f, yaw, MB, others, hp=HP):
+    """POST-HOC variant (not pre-registered; HP edge_support=True): support an overhead slab from ONE edge with a wall
+    panel (a shelf or beam fixed to a wall, a cantilever). For each edge, the slab is extended outward (<= 1 m) until
+    a 5 cm panel from the floor to the slab's underside, spanning that edge, is clear of M. Returns (faces, [panel])."""
+    t = 0.05
+    for k in (0, 1, 2, 3):
+        sgn = -1 if k % 2 == 0 else 1
+        for e in np.arange(0., 1.01, 0.05):
+            h = f.copy(); h[k] = f[k] + sgn * e
+            if max(h[1] - h[0], h[3] - h[2]) > 3.0:
+                break
+            if _clear(MB, [_from_faces(h, yaw, role="main")])[0] < hp["clear_target"]:
+                break
+            g = h.copy()
+            if k < 2:
+                pf_ = np.array([h[k] - t if k == 0 else h[k], h[k] if k == 0 else h[k] + t, h[2], h[3], 0., h[4]])
+            else:
+                pf_ = np.array([h[0], h[1], h[k] - t if k == 2 else h[k], h[k] if k == 2 else h[k] + t, 0., h[4]])
+            panel = _from_faces(pf_, yaw, role="support", kind="wall_support")
+            if _clear(MB, [panel])[0] >= hp["clear_target"] and \
+                    (not others or _no_overlap([panel, _from_faces(g, yaw)], others)):
+                return g, [panel]
     return None
 
 
