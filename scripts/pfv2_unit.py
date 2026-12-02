@@ -317,6 +317,11 @@ def main():
                                  align=ex.get("align"), **{"pass": rec["outcome"] == "REJECT"})
         if "e" in cases and k in "ab":
             info["e"] = check_e(ctx, M, aux, truth, kind, hp)
+            te = info.get("truth_explain")
+            if te and hp["kkt"] and info["e"].get("rows"):          # the R2_KKT leg of the REJECT test on the TRUE boxes
+                te["r2_kkt"] = info["e"]["rows"][0]["r2_kkt"]
+                if te["r2_kkt"] < ex_mod.REJ["r2_min"] and "r2_kkt" not in te["reject_reasons"]:
+                    te["reject_reasons"] = te["reject_reasons"] + ["r2_kkt"]; te["reject"] = True
         render(ctx, M, rec, aux, truth, out / f"unit_{k}.png",
                dict(a="(a) beam duck", b="(b) pillar detour", c="(c) straight walk", d="(d) arm clap")[k])
         res["cases"][k] = info

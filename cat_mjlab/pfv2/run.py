@@ -230,9 +230,20 @@ def run_window(ctx, M, wid, take=None, hp=HP, verbose=False, mode="map"):
                           parts={k: (v[r].tolist() if v.dim() > 1 else float(v[r])) for k, v in parts.items()}))
     rec["timing"]["finalize"] = time.time() - t0
     good = [c for c in cands if c["ok"]]
+    # theta = empty (every structure switched off by its weight logit) is a point of the MAP domain: a valid scene that
+    # blocks no counterfactual, so c_bar(empty) = 0 < c_min -> REJECT (spec J: REJECT is distinct from the geometric
+    # FAIL). FAIL stays for "no verified non-empty scene and no empty optimum".
+    empty = [c for c in cands if c.get("reason") == "all structures off"]
     rec["candidates"] = [{k: v for k, v in c.items() if k != "boxes"} for c in cands]
     rec["hist"] = hist
-    if not good:
+    best = None
+    best_empty = min(empty, key=lambda c: c["L"]) if empty else None
+    if best_empty is not None and (not good or best_empty["L"] < min(c["L"] for c in good)):
+        rec["map"] = dict(restart=best_empty["restart"], boxes=[], L=best_empty["L"], topo=[], m_target=None, verify=None,
+                          nll_gain=0., explain=dict(c_bar=0., c_bar_blocked=float("nan"), align=float("nan"), r2_kkt=0.,
+                                                    explained=0, reject=True, reject_reasons=["coverage", "empty_theta"]))
+        rec["outcome"] = "REJECT"
+    elif not good:
         rec["outcome"] = "FAIL"; rec["fail"] = "no verified restart"
     else:
         best = min(good, key=lambda c: c["L"])
@@ -248,7 +259,7 @@ def run_window(ctx, M, wid, take=None, hp=HP, verbose=False, mode="map"):
     # parent condition Q1(b): per-window shrink log (MAP scene, and over all restarts)
     sh = [c["finalize"]["shrink"] for c in cands if "finalize" in c]
     rec["shrink"] = dict(
-        map=({k: best["finalize"]["shrink"][k] for k in ("shrunk", "pre_violation", "shrink_total", "ok")} if good else None),
+        map=({k: best["finalize"]["shrink"][k] for k in ("shrunk", "pre_violation", "shrink_total", "ok")} if best else None),
         restarts_shrunk=sum(x["shrunk"] for x in sh), restarts_verify_rejected=sum(not x["ok"] for x in sh),
         restarts_unexplained_after_shrink=sum(c["finalize"].get("reason") == "no longer explains after shrink"
                                               for c in cands if "finalize" in c),

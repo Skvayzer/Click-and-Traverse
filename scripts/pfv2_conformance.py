@@ -107,6 +107,9 @@ ITEMS = [
     ("J2", "REJECT distinct from FAIL: coverage c_q (tau_a 0.4), R2_KKT (optimal alpha >= 0), alignment",
      [(P + "explain.py", r"^def explain"), (P + "explain.py", r"^def coverage"), (P + "explain.py", r"^def alignment")],
      "unit (d)", "done"),
+    ("J2b", "spec reading: theta* = empty (every structure switched off) is in the MAP domain; c_bar(empty) = 0 -> REJECT, "
+            "not FAIL; FAIL = no verified non-empty scene and no empty optimum",
+     [(P + "run.py", r"empty = \[c for c in cands")], "unit (d) --mode svgd (was FAIL before this fix)", "done (fix at checkpoint A)"),
     ("J3", "thresholds (c 0.65, R2 0.25, align 0.20) calibrated on TRAIN COS vs TRAIN gestures", [(P + "explain.py", r"^REJ = ")],
      "after checkpoint A (tuning step)", "defaults only"),
     ("J4", "clip-name filter only as a separately reported complement", [], "not used anywhere in pfv2", "done"),

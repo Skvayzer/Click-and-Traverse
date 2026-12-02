@@ -87,7 +87,31 @@ def pairs_stats(geom, M, boxes, rng, n_sample=1500):
                 gap_max_face=float(gaps[~e_idx].max()) if (~e_idx).any() else 0., min_gap=float(gaps.min()) if len(gaps) else 0.)
 
 
+def summarize(out):
+    """Shares weighted by ACTIVE pairs (the parent's criterion: '> 10 % of active pairs'); each window's sampled
+    separated pairs stand for its active pairs. The sample-weighted share is kept for reference."""
+    def agg(ps):
+        tot = sum(p["active"] for p in ps)
+        if not tot:
+            return dict(active_pairs=0)
+        return dict(active_pairs=tot, edge_share=sum(p["edge_share"] * p["active"] for p in ps) / tot,
+                    gap_max=max(p["gap_max"] for p in ps),
+                    gap_gt2cm_share=sum(p["gap_gt2cm_share"] * p["active"] for p in ps) / tot,
+                    gap_gt2cm_share_sample_weighted=sum(p["gap_gt2cm_share"] * p["separated_sampled"] for p in ps)
+                    / max(sum(p["separated_sampled"] for p in ps), 1))
+    pick_ = lambda keys: [r[k] for r in out for k in keys if r[k] and r[k].get("active")]
+    summ = dict(windows=len(out), **agg(pick_(("pf", "cos"))), pf_only=agg(pick_(("pf",))), cos_only=agg(pick_(("cos",))))
+    summ["flag_parent"] = bool(summ.get("gap_gt2cm_share", 0.) > 0.10)
+    return summ
+
+
 def main():
+    if "--summary-only" in sys.argv:                       # recompute the summary from the stored rows
+        d = json.load(open(V2 / "sat_audit.json"))
+        d["summary"] = summarize(d["rows"])
+        json.dump(d, open(V2 / "sat_audit.json", "w"), indent=1)
+        print(json.dumps(d["summary"], indent=1))
+        return
     torch.set_num_threads(4)
     bank = pickle.load(open(V2 / "gait_bank_v2.pkl", "rb"))
     null = sig.Null.from_dict(json.load(open(V2 / "null.json")))
@@ -102,14 +126,7 @@ def main():
                    cos=pairs_stats(ctx.g, M, d["boxes"], rng))
         out.append(row)
         print(json.dumps(row), flush=True)
-    allp = [r[k] for r in out for k in ("pf", "cos") if r[k] and r[k].get("active")]
-    tot = sum(p["active"] for p in allp)
-    summ = dict(windows=len(out), active_pairs=tot,
-                edge_share=sum(p["edge_share"] * p["active"] for p in allp) / max(tot, 1),
-                gap_max=max((p["gap_max"] for p in allp), default=0.),
-                gap_gt2cm_share=sum(p["gap_gt2cm_share"] * p["separated_sampled"] for p in allp)
-                / max(sum(p["separated_sampled"] for p in allp), 1))
-    summ["flag_parent"] = bool(summ["gap_gt2cm_share"] > 0.10)
+    summ = summarize(out)
     json.dump(dict(rows=out, summary=summ), open(V2 / "sat_audit.json", "w"), indent=1)
     print(json.dumps(summ, indent=1))
 
