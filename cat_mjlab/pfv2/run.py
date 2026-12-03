@@ -211,7 +211,10 @@ def run_window(ctx, M, wid, take=None, hp=HP, verbose=False, mode="map"):
     # MAP pick the easiest target)
     m_target = torch.full((len(R),), float(rng.uniform(hp["m_lo"], hp["m_hi"])), dtype=torch.float32)
     rec["m_target"] = float(m_target[0])
-    T_ = stage2.Terms(g, sw, M, ds["Ds"], Qsig, J0s, frames, dt, kkt=kt)
+    # the window's room walls, drawn once (the per-window seed; restart 0's walls before this change) so that the
+    # overlap barrier (structure / room-wall pairs) and finalize use the same walls for every restart
+    walls = stage2.window_walls(g, M, Dst, np.random.default_rng(motion.seed_of(wid)))
+    T_ = stage2.Terms(g, sw, M, ds["Ds"], Qsig, J0s, frames, dt, kkt=kt, walls=walls)
     if mode == "svgd":
         hist = svgd.run(sc, T_, hp, m_target, gamma_post=hp["gamma_post"], log=True)
     else:
@@ -232,7 +235,8 @@ def run_window(ctx, M, wid, take=None, hp=HP, verbose=False, mode="map"):
             cands.append(dict(restart=r, ok=False, reason="all structures off", L=float(L[r]), L_soft=float(L_soft[r]),
                               parts={k: (v[r].tolist() if v.dim() > 1 else float(v[r])) for k, v in parts.items()}))
             continue
-        allb, fin = stage2.finalize(g, M, Dst, boxes, np.random.default_rng(motion.seed_of(wid) + r), float(m_target[r]))
+        allb, fin = stage2.finalize(g, M, Dst, boxes, np.random.default_rng(motion.seed_of(wid) + r), float(m_target[r]),
+                                    walls=walls)
         ok = fin["ok"]
         # R2_KKT and the final NLL see the structure boxes (main + supports), as the Stage-2 objective does; the masked
         # check and the alignment (explain.py) use the main elements only (Fix 1.2)

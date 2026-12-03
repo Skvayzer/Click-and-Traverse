@@ -150,6 +150,34 @@ def review_invariants(geom, kin, cyc, W, body):
     rep("REV.frame_max_at_zmax", err is None and np.allclose(a1, a2) and top_body > ZMAX and float(np.max(a2)) > 0,
         error=err, max_abs_diff=float(np.abs(a1 - a2).max()) if a1 is not None else None, body_top_centre=top_body,
         zmax=ZMAX, frames=len(Wl))
+    # (vi) overlap barrier (parent decision after the fixes): max(0, eps_o - sep)^2 over boxes of distinct structures
+    #      and structure / room-wall pairs; 0 between a slab and its own supports; its gradient separates the boxes
+    sc2 = stage2.Scenes([[gb(1.0, 0.), gb(1.0 + 0.402 + 0.003, 0.)],                    # 3 mm gap (half x 0.201)
+                         [gb(1.0, 0.), gb(1.0 + 0.402 + 0.010, 0.)],                    # 10 mm gap
+                         [dict(topo="bridge", x=1.5, y=0., psi=0., hu=0.15, hv=0.8, z0=1.6, z1=1.7)],   # own posts
+                         [gb(1.0, 1.6 - 0.301 - 0.002)]])                               # 2 mm from a room wall
+    from cat_mjlab.cos.synth import boxes_arrays
+    wa = boxes_arrays(walls)
+    wt = tuple(torch.as_tensor(wa[k], dtype=torch.float32) for k in ("box_center", "box_rot", "box_half"))
+    ob = stage2.overlap_barrier(sc2.boxes(1e-3), wt, 0.005)
+    g_, = torch.autograd.grad(ob[0], sc2.p)
+    ob = ob.detach().tolist()
+    ref = []
+    for b_ in range(4):
+        bb = stage2.to_boxes(sc2, b_)
+        e_ = 0.
+        for i_, x in enumerate(bb):
+            for y in bb[i_ + 1:]:
+                if x["structure"] != y["structure"]:
+                    e_ += max(0., 0.005 - float(stage2._box_sep([x], [y])[0, 0])) ** 2
+            e_ += sum(max(0., 0.005 - float(v)) ** 2 for v in stage2._box_sep([x], walls)[0])
+        ref.append(e_)
+    seps = [float(stage2._box_sep([stage2.to_boxes(sc2, b_)[0]], [stage2.to_boxes(sc2, b_)[1]])[0, 0]) for b_ in (0, 1)]
+    seps.append(float(stage2._box_sep(stage2.to_boxes(sc2, 3), walls).min()))
+    rep("REV.overlap_barrier_margin", ob[0] > 0 and ob[1] == 0 and ob[2] == 0 and ob[3] > 0
+        and np.allclose(ob, ref, rtol=1e-3, atol=1e-10) and float(g_[0, 1, 0]) < 0 < float(g_[0, 0, 0]),
+        gap_3mm=ob[0], gap_10mm=ob[1], slab_own_posts=ob[2], wall_2mm=ob[3], reference=ref, seps=seps,
+        grad_a_u_right_box=float(g_[0, 1, 0]), grad_a_u_left_box=float(g_[0, 0, 0]))
 
 
 def main():

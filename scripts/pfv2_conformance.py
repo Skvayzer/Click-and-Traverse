@@ -121,8 +121,8 @@ ITEMS = [
     ("J4", "clip-name filter only as a separately reported complement", [], "not used anywhere in pfv2", "done"),
     ("K1", "no premature break (all restarts / seeds evaluated)", [(P + "run.py", r"for r in range\(sc.B\)")], "code reading",
      "done"),
-    ("K2", "overlap checks include supports; hard overlap reject of the final scene",
-     [(P + "stage2.py", r"^def overlap\("), (P + "stage2.py", r"^def _no_overlap"), (P + "stage2.py", r"^def overlaps")],
+    ("K2", "overlap checks include supports; overlap barrier in the optimiser (R10); hard overlap reject of the final scene",
+     [(P + "stage2.py", r"^def overlap_barrier"), (P + "stage2.py", r"^def _no_overlap"), (P + "stage2.py", r"^def overlaps")],
      "selfcheck:REV.seal_aspect_and_walls; unit records (finalize.overlap_ok)", "done"),
     ("K3", "100 Hz everywhere (verify, masked pen)", [(P + "explain.py", r"qu = upsample"), (P + "stage2.py", r"v = verify\(")],
      "selfcheck:K.100Hz_sizes", "done"),
@@ -155,6 +155,12 @@ ITEMS = [
      "fixed"),
     ("R9", "review fix 9: Sweeper index clamped to [0, shape - 1]", [(P + "grid.py", r"torch.minimum\(idx.clamp_min")],
      "selfcheck:REV.frame_max_at_zmax", "fixed"),
+    ("R10", "parent decision after the fixes: overlap barrier gamma sum max(0, eps_o - sep)^2, eps_o = 5 mm, gamma = the "
+            "clearance barrier's, over boxes of distinct structures and structure / room-wall pairs (never a slab and its "
+            "own supports); the window's room walls drawn once before Stage 2; finalize keeps the zero-overlap reject",
+     [(P + "stage2.py", r"^def overlap_barrier"), (P + "stage2.py", r"ovb = overlap_barrier"), (P + "stage2.py", r"^def window_walls"),
+      (P + "run.py", r"walls = stage2.window_walls")],
+     "selfcheck:REV.overlap_barrier_margin; unit records (parts.ovl_barrier)", "done"),
     # interpretations approved by the parent (2026-12-03)
     ("Q1", "interpretation, approved by parent 2026-12-03: barrier / Phi sums on 25 Hz optimisation frames inside Adam; "
            "exact 100 Hz verify + face-normal shrink after (idea doc §1.3 wording; Fix-4's 100 Hz constraint holds for "

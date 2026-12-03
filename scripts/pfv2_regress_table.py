@@ -51,10 +51,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--before", nargs="+", default=["spec=unit_spec+unit_spec_d", "lean=unit_lean+unit_lean_d"])
     ap.add_argument("--after", nargs="+", default=["spec=unit_spec_fix", "lean=unit_lean_fix"])
+    ap.add_argument("--barrier", nargs="+", default=["spec=unit_spec_ob", "lean=unit_lean_ob"],
+                    help="after the overlap barrier (parent decision after the review fixes)")
     ap.add_argument("--out", default=str(V2 / "fix_review" / "regress_table.json"))
     a = ap.parse_args()
     out = {}
-    for tag, specs in (("before", a.before), ("after", a.after)):
+    tags = ("before", "after fixes", "after overlap barrier")
+    for tag, specs in zip(tags, (a.before, a.after, a.barrier)):
         for s in specs:
             mode, d = s.split("=")
             try:
@@ -69,7 +72,7 @@ def main():
     print(hdr); print("|" + "---|" * 12)
     for mode, d in out.items():
         for k in range(4):
-            for tag in ("before", "after"):
+            for tag in tags:
                 rows = d.get(tag, [])
                 if k >= len(rows):
                     continue
@@ -79,7 +82,23 @@ def main():
                       f"{r['n_dmargin_pos']}/{r['n_cands']} | {r['thick_rejects']} | {r['overlap_rejects']} | "
                       f"{r['n_ok']} / {r['n_empty']} / {r['n_cands']} | "
                       f"{', '.join(r['topo']) if r['topo'] else '—'} | {f(r['slab_bottom'])} |")
+    # compact view: one column per state
+    def cell(r):
+        if r is None:
+            return "—"
+        geo = "✓" if r["geometric"] else "✗"
+        top = ", ".join(r["topo"]) if r["topo"] else ("θ* = ∅" if r["outcome"] == "REJECT" else "—")
+        bot = f", bottom {r['slab_bottom']:.3f}" if r["slab_bottom"] is not None else ""
+        return f"{r['outcome']} {geo}; {top}{bot}; thick {r['thick_rejects']}, overlap {r['overlap_rejects']}"
+    print()
+    print("| config | case | " + " | ".join(tags) + " |"); print("|" + "---|" * (2 + len(tags)))
+    for mode, d in out.items():
+        for k in range(4):
+            rows = [d.get(t, [None] * 4)[k] if k < len(d.get(t, [])) else None for t in tags]
+            case = next(r["case"] for r in rows if r is not None)
+            print(f"| {mode} | ({case}) | " + " | ".join(cell(r) for r in rows) + " |")
 
 
 if __name__ == "__main__":
     main()
+
