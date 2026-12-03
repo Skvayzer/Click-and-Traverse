@@ -290,3 +290,90 @@ Internal held-out monitor at 40k steps (not the gate metric; v1 test + arm val t
 | wsC_s0 | 0.928 | 0.043 m |
 
 Gate S3 metrics come from `hpc/nat_s3_eval.sbatch`, which runs at the start of job 348315.
+
+### 2026-12-03 S3 seed-0 kinematic evaluation (job 350389, CAT f070aa1)
+
+The first attempt (job 348315) failed: the data's scene index pins dep-1 paths
+(`~/nat_data/natural/v3B/scenes_v3/<source>/scenes.jsonl`).
+- Fix: one tar of the 7 scene files (`/l/.../natural/v3B/scenes_v3_jsonl.tar`), unpacked into the job's node-local
+  `$TMPDIR` and mapped through `CAT_PATH_MAP`.
+- `cos_planner_eval.py` now imports `cat_mjlab` so the map is installed before any scene file is read.
+
+Setup:
+- `--goal-mode chord --natural --cos-splits cos_test,test --samples 4`.
+- 5,514 situations, 192 windows, 156 takes, 0 dropped.
+- Deviation from the text above: val + test takes are pooled for every family, as the committed sbatch does, not only
+  for crawl / high_step.
+- Seed 0 only (seed-1 trainings are queued).
+- The frozen planners have no history prefix.
+- Paired CIs: bootstrap over the same situations (cos_planner_eval).
+
+| row | skate median (m/s) | self-pen. | arm raise (free space) | arm jerk median | upright high_step free | exact collision (chosen) | any-of-4 free | goal err (m) | diversity (m) |
+|---|---|---|---|---|---|---|---|---|---|
+| data chunks | 0.175 | 3.75 % | 16.4 % | 68.1 | 1.00 | - | - | - | - |
+| frozen cosC_s0 | 0.359 | 16.0 % | 15.2 % | 96.6 | 0.569 | 13.9 % | 89.5 % | 0.195 | 0.142 |
+| frozen cosC_s1 | 0.360 | 16.2 % | 16.4 % | 97.7 | 0.564 | 14.7 % | 88.7 % | 0.193 | 0.142 |
+| S3 cosC_s0 | 0.252 | 3.6 % | 7.9 % | 91.2 | 0.569 | 15.7 % | 86.3 % | 0.216 | 0.077 |
+| S3 wsC_s0 | 0.244 | 4.3 % | 8.0 % | 93.8 | 0.553 | 17.1 % | 84.8 % | 0.201 | 0.064 |
+
+Paired differences, S3 cosC_s0 minus frozen cosC_s0 (95 % CI):
+
+| metric | difference |
+|---|---|
+| skate | −0.117 m/s [−0.124, −0.110] |
+| self-penetration | −12.4 pp [−14.0, −10.9] |
+| arm raise | −7.4 pp [−8.9, −6.0] |
+| arm jerk | −3.9 [−6.9, −0.9] |
+| exact collision (chosen) | +1.7 pp [−0.3, +3.8] |
+| any-of-4 free | −3.2 pp [−5.3, −1.1] |
+| hand collision | +2.5 pp [+1.5, +3.6] |
+| goal error | +2.1 cm [+1.4, +2.9] |
+
+Against frozen cosC_s1 the signs and magnitudes are the same.
+
+cosC_s0 minus wsC_s0:
+
+| metric | difference |
+|---|---|
+| exact collision | −1.4 pp [−2.6, −0.3] (cosC better) |
+| any-of-4 free | +1.6 pp [+0.4, +2.7] |
+| goal error | +1.5 cm (wsC better) |
+| skate | +0.011 m/s (wsC better) |
+
+Families:
+- crawl: 1 take, 144 windows, so ANECDOTAL. S3 cosC 6.9 % vs frozen 56 % collision.
+- high_step: 5 takes, 543 windows. Upright free is 0.569 for both frozen and S3.
+- detour: S3 is worse by +13 pp collision [+8.8, +17.4].
+- arms_tucked: S3 is better by −6.4 pp.
+
+Gate S3 (as written): **FAILED on 4 of 5 criteria for seed 0.**
+
+| criterion | result | gate |
+|---|---|---|
+| skate | 0.252 m/s | < 0.08 m/s |
+| self-penetration | 3.6 % | < 1 % |
+| arm raise | 7.9 % | < 5 % |
+| upright high_step free | 0.569 | ≥ 0.60 |
+| cosC beats wsC | met for seed 0 (CI excludes 0) | both seeds needed; seed 1 pending |
+
+Predictions:
+- Right: data skate 0.12–0.18 (0.175); S3 within 3 pp of frozen on exact collision (+1.7).
+- Wrong: S3 skate 0.06–0.10 (0.252); self-penetration 0.3–1.5 % (3.6 %); arm raise 1–4 % (7.9 %).
+
+Falsifier triggered: S3 cosC skate (0.252) is ≥ the data row (0.175).
+- The skate loss does not push the plans below the data.
+- Per the pre-registration, the foot-locking fallback is NOT started; the PI is told first.
+
+Reading (inference):
+- S3 removes most of the frozen planner's excess self-penetration (16 % → 3.6 %, at the data's 3.75 %).
+- It removes about a third of its skate.
+- It halves the free-space arm raise, below the data's 16 %.
+- The cost: K-sample diversity halves, any-of-4 free drops by 3 pp, and detour collisions rise.
+- The < 1 % self-penetration and < 0.08 m/s skate thresholds sit below the data's own values (3.75 %, 0.175 m/s) on this
+  metric. A planner that imitates the data cannot meet them without cleaner data (foot locking) or stronger losses.
+
+Job notes:
+- The S4 trainings in the same job died at start with CUDA OOM. The allocated GPU (gpu-03, CUDA_VISIBLE_DEVICES=6) held
+  29.6 GB from another user's long-running process outside our jobs.
+- The e5nat scripts now stop at once when the allocated GPU has < 20 GB free (BM nat-motion 7c48556). S4 is resubmitted
+  in the next slot.
