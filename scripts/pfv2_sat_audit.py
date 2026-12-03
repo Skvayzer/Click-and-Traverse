@@ -48,7 +48,9 @@ def pick(n_per=1, seed=0):
 
 
 def pairs_stats(geom, M, boxes, rng, n_sample=1500):
-    main = [b for b in boxes if b.get("role") == "main"]
+    # structure boxes: main elements and their supports (PF v2 emits supports as role "support" since the review fixes;
+    # COS scenes always did)
+    main = [b for b in boxes if b.get("role") in ("main", "support")]
     if not main:
         return None
     qu = torch.as_tensor(upsample(M), dtype=torch.float32)

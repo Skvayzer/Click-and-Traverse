@@ -82,44 +82,79 @@ ITEMS = [
     ("H2", "4 primitives: grounded; 2-post bridge (z0 lift <= 15 cm, slim depth); 4-leg table (outward); "
            "cantilever (wall >= 1 m, aspect <= 0.8)", [(P + "stage2.py", r"^class Scenes"), (P + "stage2.py", r"^def r_phys")],
      "unit (a)", "done"),
-    ("H3", "objective: NLL + small KKT + gamma_D [delta - pen_D]_+ + lambda0 K + lambda_phys R_phys + lambda_sup C_sup "
-           "+ barrier gamma sum max(0, m_target + eps - s)^2, eps = 5 mm",
+    ("H3", "objective: NLL + small KKT + gamma_D [delta - pen_D]_+ + lambda0 K (K = number of structures) + lambda_phys "
+           "R_phys + lambda_sup C_sup + barrier gamma sum max(0, m_target + eps - s)^2, eps = 5 mm",
      [(P + "stage2.py", r"^def objective"), (P + "stage2.py", r"^EPS = "), (P + "stage2.py", r"small KKT term")],
-     "unit (a)-(e)", "done"),
+     "unit (a)-(e); selfcheck:REV.dmargin_positive_when_D_unblocked", "done"),
     ("H4", "rho homotopy 0.60 -> 0.25; transverse (v) before along-path (u)", [(P + "stage2.py", r"rho = hp\[\"rho0\"\]"),
                                                                                (P + "stage2.py", r"u_freeze")],
      "code reading", "done"),
-    ("H5", "corridor sealing; symmetric two-wall gap for yaw", [(P + "stage2.py", r"^def seal"), (P + "run.py", r"^def gap_candidate")],
-     "unit renders", "done"),
-    ("H6", "100 Hz verify; face-normal shrink for < 1 cm; reject thickness < 4 cm",
-     [(P + "stage2.py", r"^def shrink_verify"), (P + "stage2.py", r"^def finalize")], "selfcheck:H.shrink_verify", "done"),
+    ("H5", "corridor sealing (limit from the outermost box incl. supports; no overlap with other structures or room "
+           "walls; cantilever reach / wall length kept <= 0.8); symmetric two-wall gap for yaw",
+     [(P + "stage2.py", r"^def seal"), (P + "stage2.py", r"^def _grow_y"), (P + "run.py", r"^def gap_candidate")],
+     "selfcheck:REV.seal_aspect_and_walls; unit renders", "done"),
+    ("H6", "100 Hz verify; face-normal shrink for < 1 cm (face from the closest point, supports follow); reject "
+           "thickness < 4 cm or any box overlap",
+     [(P + "stage2.py", r"^def shrink_verify"), (P + "stage2.py", r"^def _face_toward"), (P + "stage2.py", r"^def finalize")],
+     "selfcheck:H.shrink_verify, REV.shrink_one_step_bottom_face", "done"),
     ("I1", "SVGD P = 6 (3 grounded + 3 overhead/hybrid), target exp(-gamma L), RBF kernel",
      [(P + "svgd.py", r"^def run"), (P + "svgd.py", r"^def rbf"), (P + "run.py", r"spec I: P = 6 particles")],
      "unit --mode svgd", "done (last)"),
-    ("I2", "3-6 distinct verified scenes per window; m_target ~ U(0.055, 0.14)",
-     [(P + "run.py", r"m_target = torch.tensor"), (P + "svgd.py", r"^def distinct")], "unit --mode svgd (distinct count)",
+    ("I2", "3-6 distinct verified scenes per window; m_target ~ U(0.055, 0.14), one draw per window shared by all "
+           "restarts / particles",
+     [(P + "run.py", r"m_target = torch.full"), (P + "svgd.py", r"^def distinct")], "unit --mode svgd (distinct count)",
      "done"),
     ("I3", "PF-SVGD = all particles; PF-MAP = best particle", [(P + "run.py", r"best = min\(good"),
                                                                (P + "run.py", r"rec\[\"svgd\"\] = dict")],
      "unit --mode svgd", "done"),
     ("J1", "masked checks (relaxed part / frame mask +-2 frames) vs MAIN boxes; pen_q = max [-d]_+",
-     [(P + "explain.py", r"^def masked_pen"), (P + "cf.py", r"^def dev_mask")], "unit (a)-(d) explain records", "done"),
+     [(P + "explain.py", r"^def masked_pen"), (P + "cf.py", r"^def dev_mask")],
+     "selfcheck:REV.masked_check_ignores_supports; unit (a)-(d) explain records", "done"),
     ("J2", "REJECT distinct from FAIL: coverage c_q (tau_a 0.4), R2_KKT (optimal alpha >= 0), alignment",
      [(P + "explain.py", r"^def explain"), (P + "explain.py", r"^def coverage"), (P + "explain.py", r"^def alignment")],
      "unit (d)", "done"),
     ("J2b", "spec reading: theta* = empty (every structure switched off) is in the MAP domain; c_bar(empty) = 0 -> REJECT, "
-            "not FAIL; FAIL = no verified non-empty scene and no empty optimum",
-     [(P + "run.py", r"empty = \[c for c in cands")], "unit (d) --mode svgd (was FAIL before this fix)", "done (fix at checkpoint A)"),
+            "not FAIL (also for an empty Stage 1); FAIL = no verified non-empty scene and no empty optimum",
+     [(P + "run.py", r"empty = \[c for c in cands"), (P + "run.py", r"^def _empty_map")], "unit (d) --mode svgd (was FAIL before this fix)", "done (fix at checkpoint A)"),
     ("J3", "thresholds (c 0.65, R2 0.25, align 0.20) calibrated on TRAIN COS vs TRAIN gestures", [(P + "explain.py", r"^REJ = ")],
      "after checkpoint A (tuning step)", "defaults only"),
     ("J4", "clip-name filter only as a separately reported complement", [], "not used anywhere in pfv2", "done"),
     ("K1", "no premature break (all restarts / seeds evaluated)", [(P + "run.py", r"for r in range\(sc.B\)")], "code reading",
      "done"),
-    ("K2", "overlap checks include supports", [(P + "stage2.py", r"^def overlap"), (P + "stage2.py", r"^def _no_overlap")],
-     "code reading", "done"),
+    ("K2", "overlap checks include supports; hard overlap reject of the final scene",
+     [(P + "stage2.py", r"^def overlap\("), (P + "stage2.py", r"^def _no_overlap"), (P + "stage2.py", r"^def overlaps")],
+     "selfcheck:REV.seal_aspect_and_walls; unit records (finalize.overlap_ok)", "done"),
     ("K3", "100 Hz everywhere (verify, masked pen)", [(P + "explain.py", r"qu = upsample"), (P + "stage2.py", r"v = verify\(")],
      "selfcheck:K.100Hz_sizes", "done"),
-    ("K4", "same thickness rule for old and new", [(P + "stage2.py", r"thick_ok = ")], "applies in the eval step", "done"),
+    ("K4", "same thickness rule for old and new (hard in the parametrisation: every half extent >= 2.05 cm)",
+     [(P + "stage2.py", r"thick_ok = "), (P + "stage2.py", r"^HMIN = ")], "applies in the eval step", "done"),
+    # bug fixes after the Neon code review (2026-12-03; verified items of neon_code_review_verification.md)
+    ("R1", "review fix 1: supports emitted with role 'support'; masked check / alignment see main elements only; "
+           "thickness, R2_KKT, final NLL, unit checks and the SAT audit see main + support",
+     [(P + "stage2.py", r"role=\"support\" if j > 0"), (P + "run.py", r"r2f = "), ("scripts/pfv2_unit.py", r"^def main_boxes")],
+     "selfcheck:REV.masked_check_ignores_supports", "fixed"),
+    ("R2", "review fix 2: D margin on valid non-support rows only; an off structure cannot block D "
+           "(s_eff = s + (1 - w) 2 m); pen floored at -1 m",
+     [(P + "stage2.py", r"keepD = val"), (P + "stage2.py", r"^OFF_SHIFT = ")],
+     "selfcheck:REV.dmargin_positive_when_D_unblocked", "fixed"),
+    ("R3", "review fix 3: empty Stage 1 -> REJECT (empty_theta), not FAIL", [(P + "run.py", r"empty Stage 1 = theta")],
+     "code reading (no unit case has an empty Stage 1)", "fixed"),
+    ("R4", "review fix 4: one m_target per window, shared by restarts / particles", [(P + "run.py", r"m_target = torch.full")],
+     "unit records (rec['m_target'])", "fixed"),
+    ("R5", "review fix 5: MDL counts structures; candidates ranked by L of the kept (binarised) boxes",
+     [(P + "stage2.py", r"mdl = bx\[\"w\"\].sum\(1\)"), (P + "stage2.py", r"^def kept"), (P + "run.py", r"stage2.kept\(sc\)")],
+     "unit records (L = kept, L_soft = tau1)", "fixed"),
+    ("R6", "review fix 6: 4 cm thickness hard in the parametrisation (half extent >= 2.05 cm for slabs, posts, legs, walls)",
+     [(P + "stage2.py", r"^HMIN = "), (P + "stage2.py", r"hu, hv = HMIN \+")], "unit records (thick_ok rejects)", "fixed"),
+    ("R7", "review fix 7: shrink face from the closest point (-ds/dc), supports follow a moved slab face",
+     [(P + "stage2.py", r"^def _face_toward"), (P + "stage2.py", r"^def _shrink_face")],
+     "selfcheck:REV.shrink_one_step_bottom_face", "fixed"),
+    ("R8", "review fix 8: seal keeps the cantilever aspect, measures the limit from the outermost box, never overlaps a room "
+           "wall; finalize rejects any overlap",
+     [(P + "stage2.py", r"^def _grow_y"), (P + "stage2.py", r"^def overlaps")], "selfcheck:REV.seal_aspect_and_walls",
+     "fixed"),
+    ("R9", "review fix 9: Sweeper index clamped to [0, shape - 1]", [(P + "grid.py", r"torch.minimum\(idx.clamp_min")],
+     "selfcheck:REV.frame_max_at_zmax", "fixed"),
     # interpretations approved by the parent (2026-12-03)
     ("Q1", "interpretation, approved by parent 2026-12-03: barrier / Phi sums on 25 Hz optimisation frames inside Adam; "
            "exact 100 Hz verify + face-normal shrink after (idea doc §1.3 wording; Fix-4's 100 Hz constraint holds for "
@@ -153,7 +188,7 @@ def main():
     print("| id | spec item | code | check | status |\n|---|---|---|---|---|")
     for i, txt, locs, chk, st in ITEMS:
         code = "<br>".join(where(f, rx) for f, rx in locs) or "-"
-        names = re.findall(r"selfcheck:([\w.]+(?:, [A-Z]\.[\w.]+)*)", chk)
+        names = re.findall(r"selfcheck:([\w.]+(?:, [A-Z]+\.[\w.]+)*)", chk)
         if names:
             ks = [k.strip() for k in names[0].split(",")]
             chk += " (" + ", ".join(f"{k} {'PASS' if sc.get(k, {}).get('ok') else 'FAIL' if k in sc else 'not run'}" for k in ks) + ")"

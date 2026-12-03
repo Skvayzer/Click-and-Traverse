@@ -62,7 +62,7 @@ def jsonable(x):
 def main_boxes(rec):
     if "map" not in rec:
         return []
-    return [b for b in rec["map"]["boxes"] if b.get("role") == "main"]
+    return [b for b in rec["map"]["boxes"] if b.get("role") in ("main", "support")]
 
 
 def bottom(b):
@@ -210,7 +210,7 @@ def render(ctx, M, rec, aux, truth, path, title):
             draw_boxes(ax, truth, view, "#191919", ls="--", lw=1.4, fill_alpha=0.0, label="true obstacle")
         mb = rec.get("map", {}).get("boxes", [])
         if mb:
-            draw_boxes(ax, mb, view, "#e0402b", lw=1.6, fill_alpha=0.15, label="inferred (MAP)", only=("main",))
+            draw_boxes(ax, mb, view, "#e0402b", lw=1.6, fill_alpha=0.15, label="inferred (MAP)", only=("main", "support"))
             draw_boxes(ax, mb, view, "#e0a02b", lw=0.8, fill_alpha=0.05, label="walls / distractors",
                        only=("wall", "distractor"))
         if view == "top":

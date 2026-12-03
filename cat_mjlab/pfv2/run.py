@@ -127,6 +127,13 @@ def gap_candidate(geom, sw, M, qyaw, pbar):
 
 
 # ------------------------------------------------------------------------------------------------ pipeline
+def _empty_map(restart, L):
+    """MAP record of theta* = empty scene (spec J2b): a valid scene that blocks no counterfactual, c_bar = 0 -> REJECT."""
+    return dict(restart=restart, boxes=[], L=L, topo=[], m_target=None, verify=None, nll_gain=0.,
+                explain=dict(c_bar=0., c_bar_blocked=float("nan"), align=float("nan"), r2_kkt=0., explained=0,
+                             reject=True, reject_reasons=["coverage", "empty_theta"]))
+
+
 def run_window(ctx, M, wid, take=None, hp=HP, verbose=False, mode="map"):
     """mode "map": Variant 1 (spec H, 8 Adam restarts, PF-MAP = best verified restart); "svgd": Variant 2 (spec I,
     6 SVGD particles; rec["svgd"] = the distinct verified particles = PF-SVGD, rec["map"] = the best particle)."""
@@ -187,7 +194,10 @@ def run_window(ctx, M, wid, take=None, hp=HP, verbose=False, mode="map"):
                          components=[dict(n=len(c["voxels"]), weight=c["weight"]) for c in comps])
     rec["timing"]["stage1"] = time.time() - t0
     if not comps:
-        rec["outcome"] = "FAIL"; rec["fail"] = "no active voxels"; rec["timing"]["total"] = time.time() - t0
+        # empty Stage 1 = theta* is the empty scene: REJECT (c_bar = 0), as for an all-off Stage 2 optimum (spec J2b;
+        # review fix 3), not the geometric FAIL
+        rec["map"] = _empty_map(None, None)
+        rec["outcome"] = "REJECT"; rec["empty_stage1"] = True; rec["timing"]["total"] = time.time() - t0
         return rec, dict(Q=Q, ds=ds, w=w, grid=grid, vox=vox)
     yaw_active = any(q["type"] == "yaw" for q in Qsig)
     gap = gap_candidate(g, sw, M, next(q for q in Qsig if q["type"] == "yaw"), ds["pbar"]) if yaw_active else None
@@ -197,7 +207,10 @@ def run_window(ctx, M, wid, take=None, hp=HP, verbose=False, mode="map"):
         shrunk = [dict(s_, hu=s_["hu"] * 0.9, hv=s_["hv"] * 0.9) for s_ in R[0]]
         R = [R[0], R[1], gap if (yaw_active and gap is not None) else shrunk, R[2], R[3], R[4]]
     sc = stage2.Scenes(R)
-    m_target = torch.tensor(rng.uniform(hp["m_lo"], hp["m_hi"], len(R)), dtype=torch.float32)
+    # one clearance target per window, shared by every restart / particle (review fix 4: a per-restart draw lets the
+    # MAP pick the easiest target)
+    m_target = torch.full((len(R),), float(rng.uniform(hp["m_lo"], hp["m_hi"])), dtype=torch.float32)
+    rec["m_target"] = float(m_target[0])
     T_ = stage2.Terms(g, sw, M, ds["Ds"], Qsig, J0s, frames, dt, kkt=kt)
     if mode == "svgd":
         hist = svgd.run(sc, T_, hp, m_target, gamma_post=hp["gamma_post"], log=True)
@@ -205,27 +218,37 @@ def run_window(ctx, M, wid, take=None, hp=HP, verbose=False, mode="map"):
         hist = stage2.optimize(sc, T_, hp, m_target, log=True)
     rec["timing"]["stage2"] = time.time() - t0
     with torch.no_grad():
-        L, parts = stage2.objective(sc, T_, hp, hp["rho1"], hp["tau1"], m_target, {"_cut": hp["rho1"] + hp["cull"]})
+        # ranking: L of the kept (binarised) boxes only - dropped structures add no barrier / phys cost (review fix 5);
+        # the soft L at tau1 is kept for reference
+        L_soft, _ = stage2.objective(sc, T_, hp, hp["rho1"], hp["tau1"], m_target, {"_cut": hp["rho1"] + hp["cull"]})
+        L, parts = stage2.objective(stage2.kept(sc), T_, hp, hp["rho1"], 1e-3, m_target,
+                                    {"_cut": hp["rho1"] + hp["cull"]})
     nll_empty = stage2.nll_boxes(T_, [], hp, hp["rho1"])["nll_fix4"]
     rec["nll_empty"] = nll_empty
     cands = []
     for r in range(sc.B):
         boxes = stage2.to_boxes(sc, r)
         if not boxes:
-            cands.append(dict(restart=r, ok=False, reason="all structures off", L=float(L[r]))); continue
+            cands.append(dict(restart=r, ok=False, reason="all structures off", L=float(L[r]), L_soft=float(L_soft[r]),
+                              parts={k: (v[r].tolist() if v.dim() > 1 else float(v[r])) for k, v in parts.items()}))
+            continue
         allb, fin = stage2.finalize(g, M, Dst, boxes, np.random.default_rng(motion.seed_of(wid) + r), float(m_target[r]))
         ok = fin["ok"]
-        r2f = (lambda bx: kt.r2_boxes([x for x in bx if x["role"] == "main"], hp["rho1"])[0]) if kt is not None else None
+        # R2_KKT and the final NLL see the structure boxes (main + supports), as the Stage-2 objective does; the masked
+        # check and the alignment (explain.py) use the main elements only (Fix 1.2)
+        r2f = (lambda bx: kt.r2_boxes([x for x in bx if x["role"] in ("main", "support")], hp["rho1"])[0]) \
+            if kt is not None else None
         exr = explain(g, sw, M, Qsig, allb, hp["rho1"], kkt=r2f) if ok else None
         # parent condition Q1(a): the explanation is re-evaluated on the final (sealed / shrunk) boxes - NLL gain over
         # the empty scene and the per-counterfactual block test; a shrunk scene that no longer explains is rejected
-        fmain = [b for b in allb if b["role"] == "main"]
+        fmain = [b for b in allb if b["role"] in ("main", "support")]
         nf = stage2.nll_boxes(T_, fmain, hp, hp["rho1"])
         fin["nll_final"] = nf["nll_fix4"]; fin["nll_gain"] = nll_empty - nf["nll_fix4"]
         fin["explains"] = bool(fin["nll_gain"] > 0 and exr is not None and exr["explained"] > 0)
         if ok and fin["shrink"]["shrunk"] and not fin["explains"]:
             ok = False; fin["ok"] = False; fin["reason"] = "no longer explains after shrink"
-        cands.append(dict(restart=r, ok=ok, L=float(L[r]), m_target=float(m_target[r]), boxes=allb, finalize=fin,
+        cands.append(dict(restart=r, ok=ok, L=float(L[r]), L_soft=float(L_soft[r]), m_target=float(m_target[r]),
+                          boxes=allb, finalize=fin,
                           explain=exr, topo=[stage2.TOPO[int(t)] for t, v in zip(sc.topo[r], sc.valid[r]) if v],
                           parts={k: (v[r].tolist() if v.dim() > 1 else float(v[r])) for k, v in parts.items()}))
     rec["timing"]["finalize"] = time.time() - t0
@@ -239,9 +262,7 @@ def run_window(ctx, M, wid, take=None, hp=HP, verbose=False, mode="map"):
     best = None
     best_empty = min(empty, key=lambda c: c["L"]) if empty else None
     if best_empty is not None and (not good or best_empty["L"] < min(c["L"] for c in good)):
-        rec["map"] = dict(restart=best_empty["restart"], boxes=[], L=best_empty["L"], topo=[], m_target=None, verify=None,
-                          nll_gain=0., explain=dict(c_bar=0., c_bar_blocked=float("nan"), align=float("nan"), r2_kkt=0.,
-                                                    explained=0, reject=True, reject_reasons=["coverage", "empty_theta"]))
+        rec["map"] = _empty_map(best_empty["restart"], best_empty["L"])
         rec["outcome"] = "REJECT"
     elif not good:
         rec["outcome"] = "FAIL"; rec["fail"] = "no verified restart"

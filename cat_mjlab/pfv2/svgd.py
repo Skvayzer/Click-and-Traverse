@@ -7,10 +7,10 @@ with the SVGD direction
     k(x, y) = exp(-|S (x - y)|^2 / h),  h = median of the pairwise squared distances / log(P + 1)  (median heuristic),
 x = a particle's raw parameters [K_MAX, 10] flattened (structures that do not exist are masked out of the distance),
 S = per-parameter scale (metres for positions / extents, 1/0.5 rad for angles, 1/4 for weight logits). The step uses the
-same per-group learning rates, rho / tau homotopy and transverse-first schedule as Stage 2 (Adam on -phi). Each particle
-draws its own m_target ~ U(0.055, 0.14) m. After the run every particle is finalised like a Stage-2 restart (walls,
+same per-group learning rates, rho / tau homotopy and transverse-first schedule as Stage 2 (Adam on -phi). All particles
+share the window's m_target ~ U(0.055, 0.14) m (review fix 4, 2026-12-03; was one draw per particle). After the run every particle is finalised like a Stage-2 restart (walls,
 sealing, distractors, 100 Hz verify + shrink, explanation); verified particles are de-duplicated (two scenes are the same
-when every main box of one has a box of the other with centre distance < 0.10 m and half-size difference < 0.10 m),
+when every structure box (main or support) of one has a box of the other with centre distance < 0.10 m and half-size difference < 0.10 m),
 giving the 3-6 distinct verified scenes of PF-SVGD; PF-MAP of this run is the verified particle with the lowest L.
 """
 from __future__ import annotations
@@ -74,7 +74,7 @@ def run(sc, T_, hp, m_target, gamma_post=1.0, log=None):
 
 
 def same_scene(a, b, tol=0.10):
-    A = [x for x in a if x.get("role") == "main"]; B = [x for x in b if x.get("role") == "main"]
+    A = [x for x in a if x.get("role") in ("main", "support")]; B = [x for x in b if x.get("role") in ("main", "support")]
     if len(A) != len(B):
         return False
     for x in A:

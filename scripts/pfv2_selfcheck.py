@@ -40,6 +40,118 @@ def rand_boxes(n, g):
     return c, G.rotz_t(psi), h
 
 
+def review_invariants(geom, kin, cyc, W, body):
+    """Neon code review §5(f) invariants (bug fixes after the review, 2026-12-03). W: straight walk (T = 150, along +x),
+    used as both M and D; body: its 100 Hz Body."""
+    from cat_mjlab.cos.synth import MARGIN, Body
+    from cat_mjlab.pfv2.grid import Grid, Sweeper, ZMAX
+    sw = Sweeper(geom)
+    hp = dict(stage2.HP2, kkt=False)
+    # (i) the D margin is > 0 when nothing blocks D: every structure off, or on but clear of D, or only supports in D;
+    #     positive control: a box on the path that D walks through gives 0. Unused slots sit at x0 = y0 = 0 (D's start).
+    T_ = stage2.Terms(geom, sw, W, [W], [], {"M": 0.}, np.arange(0, len(W), 2), 0.04)
+    gb = lambda x, y: dict(topo="grounded", x=x, y=y, psi=0., hu=0.2, hv=0.3, z0=0., z1=1.5)
+    sc = stage2.Scenes([[gb(1.5, 0.)], [gb(1.5, 3.0)], [gb(1.5, 0.)],
+                        [dict(topo="bridge", x=1.5, y=0., psi=0., hu=0.15, hv=0.12, z0=1.95, z1=2.05)]])
+    with torch.no_grad():
+        sc.p[0, 0, 9] = -20.                                         # scene 0: the on-path box is switched off
+        L, parts = stage2.objective(sc, T_, hp, hp["rho1"], 1e-3, torch.full((4,), 0.08),
+                                    {"_cut": hp["rho1"] + hp["cull"]})
+        bx = sc.boxes(1e-3)
+    dm = parts["dmargin"].tolist()
+    posts = [dict(center=bx["c"][3, 0, j].tolist(), half=bx["h"][3, 0, j].tolist(), yaw=0.) for j in (1, 2)]
+    post_pen = float(Body(geom, W).sep(posts)[0].min())
+    d_origin = float(np.linalg.norm(W[:, :2], axis=1).min())
+    rep("REV.dmargin_positive_when_D_unblocked", dm[0] > 0 and dm[1] > 0 and dm[3] > 0 and dm[2] == 0 and post_pen < 0,
+        off_on_path=dm[0], on_clear_of_D=dm[1], blocking_control=dm[2], supports_only_in_D=dm[3],
+        support_sep_to_D=post_pen, D_min_dist_to_unused_slot_origin=d_origin, delta=hp["delta"])
+    # (ii) the masked check (and the alignment) ignore supports; control: the same box as role "main" is counted
+    q = dict(q=W, mask=np.ones((len(W), geom.n_shapes), bool))
+    box = dict(center=[1.5, 0., 0.75], half=[0.1, 0.1, 0.75], yaw=0., kind="post", structure=0, support=True)
+    far = dict(center=[1.5, 5., 1.0], half=[0.2, 0.2, 0.1], yaw=0., role="main", kind="bridge", structure=0,
+               support=False)
+    pen_sup, _ = explain.masked_pen(geom, sw, q, [dict(box, role="support"), far])
+    pen_main, _ = explain.masked_pen(geom, sw, q, [dict(box, role="main", support=False), far])
+    Wq = W.copy(); Wq[:, 1] += 0.3                                   # a counterfactual displaced sideways
+    qa = dict(q=Wq, mask=q["mask"])
+    al_sup = explain.alignment(geom, sw, W, [qa], [dict(box, role="support")], hp["rho1"])
+    al_main = explain.alignment(geom, sw, W, [qa], [dict(box, role="main", support=False)], hp["rho1"])
+    rep("REV.masked_check_ignores_supports", pen_sup == 0. and pen_main > 0.01 and al_sup != al_sup and al_main == al_main,
+        pen_support=pen_sup, pen_same_box_as_main=pen_main, alignment_supports_only=al_sup,
+        alignment_same_box_as_main=al_main)
+    # (iii) seal keeps the cantilever aspect <= 0.8 and never overlaps a room wall. Cantilever slab above the head on the
+    #       +y side, wall outside it; room walls at |y| = 1.6 (inner faces). From the main element alone the old limit
+    #       was 0.1 m too far (the wall is outside the slab) and the reach grew without the wall length.
+    cs = stage2.Scenes([[dict(topo="cantilever", x=2.0, y=0.6, psi=0., hu=0.3, hv=0.4, z0=1.7, z1=1.8, side=1.,
+                              Lw=0.6, tw=0.05)]])
+    cb = stage2.to_boxes(cs, 0)
+    L_ = float(W[:, 0].max() + 2.)
+    walls = [dict(center=[L_ / 2 - 1, s * 1.7, 1.1], half=[L_ / 2 + 1, 0.1, 1.1], yaw=0., role="wall", kind="room_wall")
+             for s in (1., -1.)]
+    sealed, slog = stage2.seal(geom, W, cb, walls, 0.08)
+    mn = next(b for b in sealed if b["role"] == "main"); wl = next(b for b in sealed if b["kind"] == "cant_wall")
+    aspect = mn["half"][1] / wl["half"][0]
+    wsep = float(stage2._box_sep(sealed, walls).min())
+    rep("REV.seal_aspect_and_walls", bool(slog) and aspect <= 0.8 + 1e-6 and wsep >= -1e-6
+        and stage2.overlaps(sealed + walls)[0],
+        ext=slog[0]["ext"] if slog else 0., aspect_after=aspect, aspect_before=cb[0]["half"][1] / cb[1]["half"][0],
+        wall_len_after=2 * wl["half"][0], min_sep_to_room_walls=wsep, role_kinds=[(b["role"], b["kind"]) for b in cb])
+    # (iv) shrink_verify fixes a 5 mm bottom-face violation in ONE step: bottom face (axis 2, side -1) moves up, the top
+    #      stays, and the posts grow up to the raised bottom. The slab is long along the walk (x 0.8-2.8 m) so the
+    #      closest point lies inside its bottom face (the short slab of H.shrink_verify above is violated at two
+    #      different contacts - its bottom face, then its +x side face at another frame - so it takes two steps;
+    #      reported below as edge_case_*)
+    def bridge(zb, xc=1.8, hx=1.0):
+        slab = dict(center=[xc, 0., zb + 0.05], half=[hx, 1.0, 0.05], yaw=0., role="main", kind="bridge", structure=0,
+                    support=False)
+        return [slab] + [dict(center=[xc, sg * 0.95, zb / 2], half=[0.05, 0.05, zb / 2], yaw=0., role="support",
+                              kind="post", structure=0, support=True) for sg in (1., -1.)]
+    z = 1.6
+    for _ in range(3):
+        z -= float(body.sep(bridge(z))[0].min()) - MARGIN
+    b0 = bridge(z - 0.005)
+    b1, v1, s1 = stage2.shrink_verify(geom, W, W, b0)
+    top0, top1 = b0[0]["center"][2] + b0[0]["half"][2], b1[0]["center"][2] + b1[0]["half"][2]
+    bot1 = b1[0]["center"][2] - b1[0]["half"][2]
+    post_gap = max(abs(p["center"][2] + p["half"][2] - bot1) for p in b1[1:])
+    sh = s1["shrinks"]
+    ze = 1.6                                                          # edge case: the short slab of H.shrink_verify
+    for _ in range(3):
+        ze -= float(body.sep(bridge(ze, 1.0, 0.2))[0].min()) - MARGIN
+    _, _, se = stage2.shrink_verify(geom, W, W, bridge(ze - 0.005, 1.0, 0.2))
+    rep("REV.shrink_one_step_bottom_face", s1["ok"] and len(sh) == 1 and sh[0]["axis"] == 2 and sh[0]["side"] < 0
+        and abs(sh[0]["normal"][2]) > 0.99 and abs(top1 - top0) < 1e-6 and post_gap < 1e-6 and stage2.overlaps(b1)[0],
+        shrinks=len(sh), axis=sh[0]["axis"] if sh else None, side=sh[0]["side"] if sh else None,
+        normal=sh[0]["normal"] if sh else None, pre_violation=s1["pre_violation"], by=sh[0]["by"] if sh else None,
+        top_change=top1 - top0, post_top_gap=post_gap, m_clear_after=v1["m_clear"],
+        edge_case_shrinks=[(x["axis"], x["side"], round(x["by"], 5), [round(v, 3) for v in x["normal"]])
+                           for x in se["shrinks"]], edge_case_ok=se["ok"])
+    # (v) Sweeper.frame_max at z = ZMAX: a walk lifted so its body pokes above the grid top, with the grid's last x row
+    #     under the body (the out-of-range stencil entries used to index past the field). Reference: the same field on
+    #     a grid enlarged in x and z (zero outside the small grid) must give the same per-frame maxima.
+    Wl = W[:40].copy()
+    wld = sw.world(Wl)
+    Wl[:, 2] += ZMAX + 0.05 - float(wld["centers"][..., 2].max())
+    wld = sw.world(Wl)
+    h = 0.05; nz = int(round(ZMAX / h))
+    org = np.array([float(Wl[:, 0].mean()) - 1.0, -1.0, 0.])
+    small = Grid(org, (20, 40, nz), h)
+    big = Grid(org, (60, 40, nz + 20), h)
+    fs = small.centers()[:, 2].copy()
+    cb_ = big.centers(); ib = np.stack(np.unravel_index(np.arange(big.n), big.shape), -1)
+    fb = np.where((ib[:, 0] < 20) & (ib[:, 2] < nz), cb_[:, 2], 0.)
+    mask = np.ones((len(Wl), geom.n_shapes), bool)
+    try:
+        a1 = sw.frame_max(small, wld, mask, fs); err = None
+    except Exception as e:                                        # noqa: BLE001
+        a1, err = None, repr(e)
+    a2 = sw.frame_max(big, wld, mask, fb)
+    top_body = float(wld["centers"][..., 2].max())
+    rep("REV.frame_max_at_zmax", err is None and np.allclose(a1, a2) and top_body > ZMAX and float(np.max(a2)) > 0,
+        error=err, max_abs_diff=float(np.abs(a1 - a2).max()) if a1 is not None else None, body_top_centre=top_body,
+        zmax=ZMAX, frames=len(Wl))
+
+
 def main():
     torch.manual_seed(0); g = np.random.default_rng(0)
     # D: exact box SDF vs brute force (distance to a dense surface sample, sign from inside test)
@@ -172,6 +284,7 @@ def main():
     rep("H.shrink_verify", s1["ok"] and s1["shrunk"] and not s2["ok"], small_ok=s1["ok"], small_shrinks=len(s1["shrinks"]),
         small_pre_violation=s1["pre_violation"], small_m_clear_after=v1["m_clear"], small_thickness_after=2 * b1[0]["half"][2],
         big_ok=s2["ok"], big_pre_violation=s2["pre_violation"], big_reason=s2.get("reason"))
+    review_invariants(geom, kin, cyc, W, body)
     json.dump(R, open(V2 / "selfcheck.json", "w"), indent=1, default=str)
     print(f"{sum(v['ok'] for v in R.values())}/{len(R)} pass")
 

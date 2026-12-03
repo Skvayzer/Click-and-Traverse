@@ -109,7 +109,9 @@ class Sweeper:
                 u = torch.einsum("nji,nkj->nki", rot[ff, s], p - c[:, None])
                 o = u.abs() - self.half[s]
                 dist = o.clamp_min(0).norm(dim=-1) + o.amax(-1).clamp_max(0)
-            flat = (idx.clamp_min(0) * mul).sum(-1)
+            # clamp to [0, shape - 1] on every axis: out-of-grid stencil entries (ok = False) must still index inside the
+            # field, because frame_max reads fld[flat] before masking with ok (review fix 9; e.g. z >= ZMAX)
+            flat = (torch.minimum(idx.clamp_min(0), shp - 1) * mul).sum(-1)
             yield ff, flat, ok, dist
 
     def sdf(self, grid, world, frames=None, mask=None, band=0.6):

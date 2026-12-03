@@ -12,8 +12,9 @@ Objective (Neon idea §1.3, §5.1; review Fix 4.2):
   L = sum_q w_q softplus(beta [Phi_mask(M) - Phi_mask(q) + Delta_q])                     (F; spec F)
     + eta_kkt * KKT residual / residual(theta = 0)                                          (spec E; enabled last)
     + gamma_D * mean_phases [delta - pen_{D_geo, all}]_+                                    (soft whole-body D margin)
-    + lambda0 * K   (K = sum_k w_k * number of boxes of structure k, supports included)    (MDL)
-    + lambda_phys * R_phys  (min thickness 4 cm, sin^2 2psi, height / aspect bounds, pairwise non-overlap incl. supports)
+    + lambda0 * K   (K = sum_k w_k, the number of structures; supports are paid through C_sup) (MDL)
+    + lambda_phys * R_phys  (sin^2 2psi, height / aspect bounds, pairwise non-overlap incl. supports; the 4 cm minimum
+                             thickness is hard in the parametrisation: every half extent >= HMIN = 2.05 cm)
     + lambda_sup * C_sup    (support material: summed support-box volume / reference post 0.05 x 0.05 x 1 m;
                              interpretation approved by the parent 2026-12-03; lambda_sup = 2.5e-3 keeps the
                              pre-tuning weight of the unnormalised term, tuned on TRAIN with the other weights)
@@ -22,9 +23,14 @@ Objective (Neon idea §1.3, §5.1; review Fix 4.2):
 Optimiser: batched Adam over restarts, ~200 steps; rho-homotopy 0.60 -> 0.25 m (geometric); transverse parameters (v)
 first: along-path parameters (u extent and offset) are frozen for the first 30 % of the steps.
 Post-processing per scene: binarise w; COS room walls (synth.room_walls); corridor sealing (each structure's
-corridor-crossing faces pushed outward toward the room walls while M stays >= m_target clear and nothing overlaps);
-COS distractors (synth.distractors); exact 100 Hz synth.verify; minimal face-normal shrink of the offending box for
-violations < 1 cm (re-verified); reject if any thickness < 4 cm.
+corridor-crossing faces pushed outward toward the room walls while M stays >= m_target clear, nothing overlaps another
+structure or a room wall, and a cantilever keeps reach / wall length <= 0.8); COS distractors (synth.distractors); exact
+100 Hz synth.verify; minimal face-normal shrink of the offending box for violations < 1 cm (face = the one whose
+outward normal is the box's separating direction at the closest point; supports follow a moved slab face;
+re-verified); reject if any thickness < 4 cm or any two boxes of the scene overlap.
+Bug fixes after the Neon code review (2026-12-03): supports are emitted with role "support"; the D margin uses only
+valid non-support boxes and an off structure cannot block D (s_eff = s + (1 - w) * 2 m); MDL counts structures;
+the 4 cm thickness is hard; shrink face from the closest point; seal keeps the cantilever aspect and the room walls.
 """
 from __future__ import annotations
 
@@ -42,8 +48,10 @@ from .pairs import PairSet
 K_MAX = 4
 NB = 5                                         # max boxes per structure (table: slab + 4 legs)
 TOPO = ("grounded", "bridge", "table", "cantilever")
-NBOX = torch.tensor([1, 3, 5, 2])
+NBOX = torch.tensor([1, 3, 5, 2])                # boxes per topology (reporting only; the MDL counts structures)
 EPS = 0.005
+HMIN = 0.0205                                  # hard minimum half extent of every box (4 cm thickness rule, + 0.5 mm)
+OFF_SHIFT = 2.0                                # D margin: an off structure is moved (1 - w) * 2 m away from D
 SUP_REF = 0.05 * 0.05 * 1.0                    # reference post volume (m^3): C_sup = support volume / SUP_REF (unitless)
 HP2 = dict(beta=50., Q=0.01, tau_a=0.4, lam0=0.10, lam_phys=1e4, lam_sup=2.5e-3, gamma=1e4, gamma_D=10.0, delta=0.03,
            eta_kkt=0.1, rho0=0.60, rho1=0.25, steps=200, restarts=8, lr=0.01, lr_ang=0.02, lr_logit=0.1, u_freeze=0.3,
@@ -60,10 +68,17 @@ def _isp(y):
     return math.log(math.expm1(y)) if y < 20 else y
 
 
+def _sp_sharp(x, beta=100.):
+    """Softplus with sharpness beta: = x up to < 1e-10 m for x >= 0.25 m, smooth and >= 0 everywhere."""
+    return Fn.softplus(x, beta=beta)
+
+
 class Scenes(torch.nn.Module):
     """Batch of B scenes x K_MAX structures. Raw parameters [B, K, 10]:
-    0 a_u, 1 a_v (anchor offsets along the initial u / v axes), 2 dpsi, 3 hu, 4 hv (softplus), 5 z0 (slab bottom, m),
-    6 top (grounded: softplus top height; slab: softplus half thickness), 7 su, 8 sv (support sizes), 9 logit."""
+    0 a_u, 1 a_v (anchor offsets along the initial u / v axes), 2 dpsi, 3 hu, 4 hv (HMIN + softplus), 5 z0 (slab
+    bottom, m; 2 HMIN + sharp softplus so that support heights stay >= 4 cm), 6 top (grounded: 2 HMIN + softplus top
+    height; slab: HMIN + softplus half thickness), 7 su, 8 sv (support sizes, HMIN + softplus), 9 logit.
+    Every half extent of every valid box is >= HMIN by construction (hard 4 cm thickness rule)."""
 
     def __init__(self, init):
         """init: list over B of lists of dict(topo, x, y, psi, hu, hv, z0, z1, side) (side: cantilever wall side +-1)."""
@@ -80,17 +95,19 @@ class Scenes(torch.nn.Module):
                 self.valid[b, k] = True; self.topo[b, k] = TOPO.index(s["topo"])
                 self.x0[b, k], self.y0[b, k], self.psi0[b, k] = s["x"], s["y"], s["psi"]
                 self.z0i[b, k] = s.get("z0", 0.); self.side[b, k] = s.get("side", 1.)
-                P[b, k, 3], P[b, k, 4] = _isp(s["hu"]), _isp(s["hv"])
+                # initial sizes as before the hard-thickness fix (hu + 1 mm, post / leg half 0.02 + su, wall tw + 1 mm)
+                P[b, k, 3], P[b, k, 4] = _isp(s["hu"] + 1e-3 - HMIN), _isp(s["hv"] + 1e-3 - HMIN)
                 P[b, k, 5] = s.get("z0", 0.)
                 if s["topo"] == "grounded":
-                    P[b, k, 6] = _isp(s["z1"])
+                    P[b, k, 6] = _isp(s["z1"] - 2 * HMIN)
                 else:
-                    P[b, k, 6] = _isp(max((s["z1"] - s["z0"]) / 2, 0.02))
+                    P[b, k, 6] = _isp(max((s["z1"] - s["z0"]) / 2, 0.02) - HMIN)
                 if s["topo"] == "cantilever":
-                    P[b, k, 7] = _isp(s.get("tw", 0.05))
+                    P[b, k, 7] = _isp(s.get("tw", 0.05) + 1e-3 - HMIN)
                     P[b, k, 8] = _isp(max(s.get("Lw", s["hv"] / 0.8) - s["hu"], 0.05))
                 else:
-                    P[b, k, 7], P[b, k, 8] = _isp(s.get("su", 0.03)), _isp(s.get("sv", 0.03))
+                    P[b, k, 7] = _isp(0.02 + s.get("su", 0.03) - HMIN)
+                    P[b, k, 8] = _isp(0.02 + s.get("sv", 0.03) - HMIN)
                 P[b, k, 9] = 3.0
         self.p = torch.nn.Parameter(P)
         self.B = B
@@ -105,10 +122,10 @@ class Scenes(torch.nn.Module):
         c0, s0 = torch.cos(self.psi0), torch.sin(self.psi0)
         x = self.x0 + p[..., 0] * c0 - p[..., 1] * s0
         y = self.y0 + p[..., 0] * s0 + p[..., 1] * c0
-        hu, hv = _sp(p[..., 3]) + 1e-3, _sp(p[..., 4]) + 1e-3
+        hu, hv = HMIN + _sp(p[..., 3]), HMIN + _sp(p[..., 4])
         grounded = self.topo == 0
-        z0 = torch.where(grounded, torch.zeros_like(p[..., 5]), p[..., 5])
-        z1 = torch.where(grounded, _sp(p[..., 6]), z0 + 2 * _sp(p[..., 6]))
+        z0 = torch.where(grounded, torch.zeros_like(p[..., 5]), 2 * HMIN + _sp_sharp(p[..., 5] - 2 * HMIN))
+        z1 = torch.where(grounded, 2 * HMIN + _sp(p[..., 6]), z0 + 2 * (HMIN + _sp(p[..., 6])))
         return dict(x=x, y=y, psi=psi, hu=hu, hv=hv, z0=z0, z1=z1)
 
     def boxes(self, tau=None):
@@ -119,17 +136,20 @@ class Scenes(torch.nn.Module):
         cu, su_ = torch.cos(psi), torch.sin(psi)
         def at(du, dv):
             return x + du * cu - dv * su_, y + du * su_ + dv * cu
-        c = torch.zeros(B, K, NB, 3); h = torch.zeros(B, K, NB, 3) + 0.02
+        c = torch.zeros(B, K, NB, 3); h = torch.zeros(B, K, NB, 3) + HMIN
         valid = torch.zeros(B, K, NB, dtype=torch.bool); sup = torch.zeros(B, K, NB, dtype=torch.bool)
         topo = self.topo
         # main element
         c[..., 0, 0], c[..., 0, 1], c[..., 0, 2] = x, y, 0.5 * (z0 + z1)
         h[..., 0, 0], h[..., 0, 1], h[..., 0, 2] = hu, hv, 0.5 * (z1 - z0)
         valid[..., 0] = self.valid
-        # bridge posts at the transverse ends
-        pu = torch.minimum(0.02 + _sp(p[..., 7]), hu); pv = torch.minimum(0.02 + _sp(p[..., 8]), 0.5 * hv)
-        lu = torch.minimum(0.02 + _sp(p[..., 7]), 0.5 * hu); lv = torch.minimum(0.02 + _sp(p[..., 8]), 0.5 * hv)
-        tw = _sp(p[..., 7]) + 1e-3; Lw = hu + _sp(p[..., 8])
+        # bridge posts at the transverse ends; every support half extent >= HMIN (posts / legs of a slab narrower
+        # than 2 HMIN would touch each other: the overlap penalty pushes the slab wider)
+        s7, s8 = _sp(p[..., 7]), _sp(p[..., 8])
+        pu = HMIN + torch.minimum(s7, hu - HMIN); pv = HMIN + torch.minimum(s8, (0.5 * hv - HMIN).clamp_min(0))
+        lu = HMIN + torch.minimum(s7, (0.5 * hu - HMIN).clamp_min(0))
+        lv = HMIN + torch.minimum(s8, (0.5 * hv - HMIN).clamp_min(0))
+        tw = HMIN + s7; Lw = hu + s8
         isb, ist, isc = (topo == 1) & self.valid, (topo == 2) & self.valid, (topo == 3) & self.valid
         for j, sg in enumerate((1., -1.)):
             px, py = at(torch.zeros_like(hv), sg * (hv - pv))
@@ -257,21 +277,27 @@ def objective(sc, T_, hp, rho, tau, m_target, rows_cache):
         # unweighted (Neon idea §1.3: gamma sum_{t,s,k} max(0, m + eps - s)^2): a box too close to M must move, it cannot
         # escape the barrier by switching its structure off
         bar = bar.index_add(0, scene[b], val[b].float() * (m_target[scene[b]] + EPS - s).clamp_min(0) ** 2)
-    # soft whole-body D margin, phase-averaged
+    # soft whole-body D margin, phase-averaged. Rows: valid, non-support boxes only (unused slots and supports never
+    # count as blocking D). An off structure cannot block D: its separation is shifted by (1 - w) * OFF_SHIFT.
+    # pen = soft max penetration of D (tp-logsumexp of -s_eff), floored at -1 m (= "no box within the row cut-off").
     dm = torch.zeros(B)
     tp = 0.005
+    keepD = val & ~bx["sup"].reshape(-1)
     for k, ps in enumerate(T_.D):
         rD = rows(("D", k), ps)
         s, b, _, _ = ps.clear(rD, c, R, h)
+        pen = torch.full((B,), -1.)
         if len(s):
-            z = torch.full((B,), -1e4).scatter_reduce(0, scene[b], (-s / tp) + torch.log(w[b].clamp_min(1e-6)), "amax",
-                                                    include_self=True)
-            ex = torch.zeros(B).index_add(0, scene[b], torch.exp((-s / tp) + torch.log(w[b].clamp_min(1e-6)) - z[scene[b]]))
-            pen = tp * (z + torch.log(ex.clamp_min(1e-30)))
-        else:
-            pen = torch.full((B,), -1.)
+            m = keepD[b]
+            s, b = s[m], b[m]
+        if len(s):
+            se = s + (1 - w[b]) * OFF_SHIFT
+            z = torch.full((B,), -1e4).scatter_reduce(0, scene[b], -se / tp, "amax", include_self=True)
+            ex = torch.zeros(B).index_add(0, scene[b], torch.exp(-se / tp - z[scene[b]]))
+            has = torch.zeros(B, dtype=torch.bool); has[scene[b]] = True
+            pen = torch.where(has, tp * (z + torch.log(ex.clamp_min(1e-30))), pen).clamp_min(-1.)
         dm = dm + (hp["delta"] - pen).clamp_min(0) / len(T_.D)
-    mdl = (bx["w"] * NBOX[sc.topo].float()).sum(1)
+    mdl = bx["w"].sum(1)                                     # number of structures (review: supports are paid by C_sup)
     sup_vol = (8 * bx["h"].prod(-1) * bx["sup"] * bx["w"][..., None]).sum((1, 2)) / SUP_REF
     phys = r_phys(sc, bx, hp)
     L = nll + hp["gamma_D"] * dm + hp["lam0"] * mdl + hp["lam_phys"] * phys + hp["lam_sup"] * sup_vol + hp["gamma"] * bar
@@ -365,6 +391,17 @@ def optimize(sc, T_, hp, m_target, log=None):
     return hist
 
 
+def kept(sc, tau=1e-3):
+    """Copy of the scenes where only the structures that survive binarisation (w >= 0.5 at tau, as in to_boxes) are
+    valid: objective(kept(sc), ..., tau) is L of the kept boxes, so dropped structures add no barrier / phys / overlap
+    cost (candidate ranking, review fix 5)."""
+    import copy
+    k = copy.deepcopy(sc)
+    with torch.no_grad():
+        k.valid &= torch.sigmoid(sc.p.detach()[..., 9] / tau) >= 0.5
+    return k
+
+
 # ------------------------------------------------------------------------------------------------ post-processing
 def to_boxes(sc, b, tau=1e-3):
     """COS-format box dicts of scene b with binarised weights (structures with w < 0.5 dropped)."""
@@ -380,7 +417,8 @@ def to_boxes(sc, b, tau=1e-3):
                 continue
             kind = topo if j == 0 else ("post" if topo == "bridge" else "leg" if topo == "table" else "cant_wall")
             out.append(dict(center=bx["c"][b, k, j].tolist(), half=bx["h"][b, k, j].tolist(),
-                            yaw=float(bx["psi"][b, k, j]), role="main", kind=kind, structure=k, support=j > 0))
+                            yaw=float(bx["psi"][b, k, j]), role="support" if j > 0 else "main", kind=kind,
+                            structure=k, support=j > 0))
     return out
 
 
@@ -396,11 +434,12 @@ def min_clear(geom, q, boxes, frames=None):
     return float(body.sep(boxes, frames)[0].min())
 
 
-def seal(geom, M, boxes, walls, m_target, steps=10):
+def seal(geom, M, boxes, walls, m_target, steps=10, cant_aspect=HP2["cant_aspect"]):
     """Corridor sealing: for every structure, push the faces whose normals are closest to the corridor's transverse
     (world y) direction outward toward the room walls, as far as M stays >= m_target clear (exact, 50 Hz) and no box
-    overlaps another structure; supports move with the faces (posts / legs at the slab ends). Cantilever: wall side
-    only (the free end keeps its aspect bound)."""
+    overlaps another structure or a room wall; supports move with the faces (posts / legs at the slab ends, the
+    cantilever wall). The extension limit is measured from the structure's outermost box (supports included).
+    Cantilever: wall side only, and the wall half length grows to keep reach / wall length <= cant_aspect."""
     if not boxes or not walls:
         return boxes, []
     y_hi = min(w["center"][1] - w["half"][1] for w in walls if w["center"][1] > 0)
@@ -417,7 +456,8 @@ def seal(geom, M, boxes, walls, m_target, steps=10):
                 rel = np.array(wall["center"][:2]) - np.array(main["center"][:2])
                 if np.sign(rel[1]) != sgn:
                     continue
-            ext_max = (y_hi if sgn > 0 else -y_lo) - sgn * main["center"][1] - _y_extent(main)
+            mine0 = [b for b in cur if b["structure"] == k]
+            ext_max = (y_hi if sgn > 0 else -y_lo) - max(sgn * b["center"][1] + _y_extent(b) for b in mine0)
             if ext_max <= 0.01:
                 continue
             lo, hi = 0., ext_max
@@ -426,15 +466,15 @@ def seal(geom, M, boxes, walls, m_target, steps=10):
                 for b in cur:
                     if b["structure"] != k:
                         out.append(b); continue
-                    out.append(_grow_y(b, main, sgn, e))
+                    out.append(_grow_y(b, main, sgn, e, cant_aspect))
                 return out
             def ok(e):
                 g = grown(e)
                 mine = [b for b in g if b["structure"] == k]
                 if float(body.sep(mine)[0].min()) < m_target:
                     return False
-                others = [b for b in g if b["structure"] != k]
-                return not others or _no_overlap(mine, others)
+                others = [b for b in g if b["structure"] != k] + list(walls)
+                return _no_overlap(mine, others)
             if not ok(0.):
                 continue
             for _ in range(steps):
@@ -452,9 +492,10 @@ def _y_extent(b):
     return s * b["half"][0] + c * b["half"][1]
 
 
-def _grow_y(b, main, sgn, e):
+def _grow_y(b, main, sgn, e, cant_aspect=HP2["cant_aspect"]):
     """Grow box b of the main element's structure by e along world y on side sgn: the main element's face moves by e
-    (its local axis closest to y grows by e/2 and its centre shifts by e/2); supports at that side shift by e."""
+    (its local axis closest to y grows by e/2 and its centre shifts by e/2); supports at that side shift by e; a
+    cantilever wall's half length grows to >= max(new slab hv / cant_aspect, new slab hu)."""
     b = dict(b); b["center"] = list(b["center"]); b["half"] = list(b["half"])
     c, s = math.cos(main["yaw"]), math.sin(main["yaw"])
     axes = np.array([[c, s], [-s, c]])                 # local u, v directions in world xy
@@ -467,28 +508,125 @@ def _grow_y(b, main, sgn, e):
     rel = np.array(b["center"][:2]) - np.array(main["center"][:2])
     if rel @ d > 1e-6:
         b["center"][0] += d[0] * e; b["center"][1] += d[1] * e
+    if b.get("kind") == "cant_wall":
+        hu_new = main["half"][0] + (e / 2 if ax == 0 else 0.)
+        hv_new = main["half"][1] + (e / 2 if ax == 1 else 0.)
+        b["half"][0] = max(b["half"][0], hv_new / cant_aspect, hu_new)
     return b
 
 
-def _no_overlap(A, B_):
-    import torch as _t
+def _box_sep(A, B_):
+    """[len(A), len(B_)] exact signed separation between box lists (SAT; < 0 = overlap depth)."""
     from ..cos.synth import boxes_arrays
     a, b = boxes_arrays(A), boxes_arrays(B_)
-    ca, Ra, ha = (_t.as_tensor(a[k], dtype=_t.float32) for k in ("box_center", "box_rot", "box_half"))
-    cb, Rb, hb = (_t.as_tensor(b[k], dtype=_t.float32) for k in ("box_center", "box_rot", "box_half"))
+    ca, Ra, ha = (torch.as_tensor(a[k], dtype=torch.float32) for k in ("box_center", "box_rot", "box_half"))
+    cb, Rb, hb = (torch.as_tensor(b[k], dtype=torch.float32) for k in ("box_center", "box_rot", "box_half"))
     n, m = len(ca), len(cb)
-    s = body_box_signed(ca[:, None].expand(n, m, 3), Ra[:, None].expand(n, m, 3, 3), ha[:, None].expand(n, m, 3),
-                        cb[None].expand(n, m, 3), Rb[None].expand(n, m, 3, 3), hb[None].expand(n, m, 3))
-    return bool((s >= -1e-6).all())
+    return body_box_signed(ca[:, None].expand(n, m, 3), Ra[:, None].expand(n, m, 3, 3), ha[:, None].expand(n, m, 3),
+                           cb[None].expand(n, m, 3), Rb[None].expand(n, m, 3, 3), hb[None].expand(n, m, 3))
+
+
+def _no_overlap(A, B_, tol=1e-6):
+    if not A or not B_:
+        return True
+    return bool((_box_sep(A, B_) >= -tol).all())
+
+
+def overlaps(boxes, tol=1e-4):
+    """Hard non-overlap test of a final scene: every structure box (main / support) against the boxes of other
+    structures, room walls and distractors, and the supports of one structure against each other (a support touching
+    its own slab is the attachment, not an overlap). Returns (ok, min separation, offending pairs)."""
+    st = [i for i, b in enumerate(boxes) if b["role"] in ("main", "support")]
+    if not st:
+        return True, 10., []
+    S = _box_sep([boxes[i] for i in st], boxes)
+    bad, smin = [], 10.
+    for a, i in enumerate(st):
+        bi = boxes[i]
+        for j, bj in enumerate(boxes):
+            if j == i or (j in st and j < i):
+                continue
+            same = bj.get("structure") == bi.get("structure") and bj["role"] in ("main", "support")
+            if same and not (bi.get("support") and bj.get("support")):
+                continue
+            v = float(S[a, j]); smin = min(smin, v)
+            if v < -tol:
+                bad.append(dict(a=i, b=j, kinds=[bi.get("kind"), bj.get("kind")], sep=v))
+    return not bad, smin, bad
+
+
+def _face_toward(geom, qf, prim, b):
+    """(local axis, side, separation, unit normal in box coordinates) of the face of box b that faces primitive prim at
+    the single frame qf [1, 36]: the box's outward normal at the closest point = -ds/dc (gradient of the exact signed
+    separation w.r.t. the box centre), taken in box-local coordinates; the face is its largest component (review fix
+    7: not the primitive centre). At an edge / corner contact the normal is oblique and one face move of d raises the
+    clearance by only |n_ax| d, so a second shrink step can follow."""
+    world, _ = geom.primitives(torch.as_tensor(qf, dtype=torch.float32))
+    S = world["centers"].shape[1]
+    m = torch.zeros(1, S, dtype=torch.bool); m[0, prim] = True
+    ps = PairSet(geom, world, m)
+    c = torch.tensor([b["center"]], dtype=torch.float32, requires_grad=True)
+    h = torch.tensor([b["half"]], dtype=torch.float32)
+    R = rotz_t(torch.tensor([b["yaw"]], dtype=torch.float32))
+    s, _, _, _ = ps.clear(ps.rows(c.detach(), h.norm(dim=-1), 10.), c, R, h)
+    g, = torch.autograd.grad(s.min(), c)
+    cy, sy = math.cos(b["yaw"]), math.sin(b["yaw"])
+    Rm = np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]])
+    u = Rm.T @ (-g[0].numpy())
+    ax = int(np.argmax(np.abs(u)))
+    return ax, (1. if u[ax] >= 0 else -1.), float(s.min()), u / max(float(np.linalg.norm(u)), 1e-12)
+
+
+def _shrink_face(boxes, bi, ax, sg, d):
+    """Move face (ax, sg) of box bi inward by d; the supports of its structure follow a moved slab face (review fix
+    7): posts / legs on that side shift with the face (a centred post is clipped to the face), a post / leg under a
+    raised bottom grows up to it, a cantilever wall on that side shifts with it and its top follows a lowered top.
+    Returns the new list, or None if a support would detach from its slab."""
+    boxes = [dict(x, center=list(x["center"]), half=list(x["half"])) for x in boxes]
+    b = boxes[bi]
+    cy, sy = math.cos(b["yaw"]), math.sin(b["yaw"])
+    Rm = np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]])
+    old_c, old_h = np.array(b["center"]), np.array(b["half"])
+    b["half"][ax] -= d / 2
+    b["center"] = (old_c + Rm[:, ax] * (-sg * d / 2)).tolist()
+    if b.get("support"):
+        main = next((x for x in boxes if x.get("structure") == b.get("structure") and x["role"] == "main"), None)
+        if main is not None and float(_box_sep([b], [main])[0, 0]) > 1e-4:
+            return None                                          # the attachment face itself was cut away
+        return boxes
+    if b["role"] != "main":
+        return boxes
+    face_old = old_c + Rm[:, ax] * sg * old_h[ax]               # a point on the old face plane
+    for x in boxes:
+        if x is b or not x.get("support") or x.get("structure") != b.get("structure"):
+            continue
+        xc = np.array(x["center"]); r = Rm.T @ (xc - old_c)
+        if ax == 2:
+            top = xc[2] + x["half"][2]
+            if sg < 0 and abs(top - (old_c[2] - old_h[2])) < 2e-3 and x["kind"] != "cant_wall":
+                x["half"][2] += d / 2; x["center"][2] += d / 2          # post / leg grows up to the raised bottom
+            elif sg > 0 and x["kind"] == "cant_wall" and abs(top - (old_c[2] + old_h[2])) < 2e-3:
+                x["half"][2] -= d / 2; x["center"][2] -= d / 2          # wall top follows the lowered slab top
+            continue
+        if r[ax] * sg > 1e-6:                                    # on the moved side: rigid shift with the face
+            x["center"] = (xc - Rm[:, ax] * sg * d).tolist()
+        elif x["kind"] != "cant_wall":                           # centred post: clip what sticks out of the new face
+            out = sg * r[ax] + x["half"][ax] - (old_h[ax] - d)
+            if out > 1e-6:
+                x["half"][ax] -= out / 2
+                x["center"] = (xc - Rm[:, ax] * sg * out / 2).tolist()
+    return boxes
 
 
 def shrink_verify(geom, M, Dst, boxes, max_iter=10, min_thick=0.04, tol=0.01):
-    """Exact 100 Hz synth.verify; for violations < tol, minimal face-normal shrink of the offending box (its face
-    nearest the violating primitive moves inward by the deficit + 1 mm), re-verified; reject when a thickness drops
-    below min_thick or the violation is >= tol."""
+    """Exact 100 Hz synth.verify; for violations < tol, minimal face-normal shrink of the offending box (the face whose
+    outward normal is the separating direction at the closest point moves inward by the deficit + 1 mm; supports of
+    the structure follow), re-verified; reject when a thickness drops below min_thick or the violation is >= tol."""
     from ..cos.synth import upsample
     log = []
     pre = None
+    Mq = upsample(M)
+    Mu = Body(geom, Mq)
 
     def out(ok, **kw):
         return dict(ok=ok, shrinks=log, shrunk=bool(log), pre_violation=pre, shrink_total=float(sum(x["by"] for x in log)),
@@ -502,28 +640,21 @@ def shrink_verify(geom, M, Dst, boxes, max_iter=10, min_thick=0.04, tol=0.01):
         deficit = MARGIN - v["m_clear"]
         if deficit >= tol or it == max_iter:
             return boxes, v, out(False, reason=f"violation {deficit * 100:.1f} cm")
-        Mu = Body(geom, upsample(M))
         val, arg = Mu.sep(boxes)                                   # [N100, B] separation, arg = closest primitive
         t, bi = np.unravel_index(int(np.argmin(val)), val.shape)
         prim = int(arg[t, bi])
-        world, _ = geom.primitives(torch.as_tensor(upsample(M)[t:t + 1], dtype=torch.float32))
-        p = world["centers"][0, prim].numpy()
-        b = dict(boxes[bi]); b["center"] = list(b["center"]); b["half"] = list(b["half"])
-        cy, sy = math.cos(b["yaw"]), math.sin(b["yaw"])
-        Rm = np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]])
-        u = Rm.T @ (p - np.array(b["center"]))
-        ax = int(np.argmax(np.abs(u) / np.maximum(np.array(b["half"]), 1e-6)))
-        sg = 1. if u[ax] >= 0 else -1.
+        b = boxes[bi]
+        ax, sg, _, nrm = _face_toward(geom, Mq[t:t + 1], prim, b)
         d = deficit + 0.001
         if ax == 2 and b["center"][2] - b["half"][2] < 1e-3 and sg < 0:
             return boxes, v, out(False, reason="violation below a grounded box")
-        b["half"][ax] -= d / 2
-        shift = Rm[:, ax] * (-sg * d / 2)
-        b["center"] = (np.array(b["center"]) + shift).tolist()
-        if 2 * b["half"][ax] < min_thick:
+        if 2 * (b["half"][ax] - d / 2) < min_thick:
             return boxes, v, out(False, reason="thickness < 4 cm after shrink")
-        boxes = list(boxes); boxes[bi] = b
-        log.append(dict(box=bi, axis=ax, by=d))
+        nb = _shrink_face(boxes, bi, ax, sg, d)
+        if nb is None:
+            return boxes, v, out(False, reason="support attachment face would move")
+        boxes = nb
+        log.append(dict(box=int(bi), axis=ax, side=sg, by=d, kind=b.get("kind"), normal=[float(x) for x in nrm]))
     return boxes, v, out(False, reason="max shrink iterations")
 
 
@@ -533,10 +664,12 @@ def finalize(geom, M, Dst, boxes, rng, m_target):
     xr = (float(min(M[:, 0].min(), 0.)) - 1.0, float(M[:, 0].max()) + 1.0)
     walls = room_walls(Mb, Db, rng, xr)
     boxes, seal_log = seal(geom, M, boxes, walls, m_target)
-    main = [b for b in boxes]
-    dis = distractors(Mb, Db, main, rng, x_range=xr) if main else []
-    allb = main + dis + walls
+    struct = list(boxes)                                          # main elements and their supports
+    dis = distractors(Mb, Db, struct, rng, x_range=xr) if struct else []
+    allb = struct + dis + walls
     allb, ver, sh = shrink_verify(geom, M, Dst, allb)
-    thick_ok = all(2 * min(b["half"]) >= 0.04 - 1e-6 for b in allb if b["role"] == "main")
-    ok = bool(sh["ok"] and thick_ok)
-    return allb, dict(verify=ver, shrink=sh, seal=seal_log, thick_ok=thick_ok, ok=ok)
+    thick_ok = all(2 * min(b["half"]) >= 0.04 - 1e-6 for b in allb if b["role"] in ("main", "support"))
+    overlap_ok, overlap_min, overlap_bad = overlaps(allb)
+    ok = bool(sh["ok"] and thick_ok and overlap_ok)
+    return allb, dict(verify=ver, shrink=sh, seal=seal_log, thick_ok=thick_ok, overlap_ok=overlap_ok,
+                      overlap_min=overlap_min, overlaps=overlap_bad, ok=ok)

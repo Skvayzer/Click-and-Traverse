@@ -145,7 +145,7 @@ def beam(x=2.5, z_bottom=1.05, thick=0.10, depth=0.30, span=1.6, post=0.06):
     """2-post bridge across the corridor (slab along y at x), posts at its ends."""
     slab = dict(center=[x, 0., z_bottom + thick / 2], half=[depth / 2, span, thick / 2], yaw=0., role="main", kind="bridge",
                 structure=0, support=False)
-    posts = [dict(center=[x, sg * (span - post), z_bottom / 2], half=[post, post, z_bottom / 2], yaw=0., role="main",
+    posts = [dict(center=[x, sg * (span - post), z_bottom / 2], half=[post, post, z_bottom / 2], yaw=0., role="support",
                   kind="post", structure=0, support=True) for sg in (1., -1.)]
     return [slab] + posts
 
