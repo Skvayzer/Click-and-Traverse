@@ -387,3 +387,37 @@ Job notes:
 - S3 seed 1 runs as planned ("nocf:0 cos:1", then "ws:1 nocf:1").
 - Foot-locking code may be written and unit-tested in parallel. No foot-locking cleaning or retraining runs without the
   user's OK after seed 1.
+
+### 2026-12-03 Foot-locking code (written and unit-tested only, NOT run on the data)
+
+Code:
+- `cat_mjlab/cos/footlock.py`. It uses the planted-foot weights of `cos_v3.motion_gates` (the S2 audit and S3 gate skate
+  metric), held fixed from the input.
+- It optimises per-frame joint offsets and pelvis position offsets with Adam through the differentiable FK.
+- Objective: planted sole-centre horizontal velocity to 0; planted sole height kept; floor; stay near the input; smooth
+  corrections.
+- Joint limits are projected after each step.
+- A window whose measured skate does not drop is returned unchanged.
+
+`tests/test_footlock.py` (6 tests, all pass):
+- metric arithmetic;
+- a still pose stays unchanged;
+- weights are stance-relative;
+- a short clip is passed through;
+- a gliding stance is locked (skate falls by more than half; orientation, joint limits and sole height kept);
+- the never-worse rejection.
+
+CLI `scripts/nat_footlock.py`: cleans a scenes_v3 tree into a new tree, keeps M_in, and writes per-window before/after
+stats.
+
+Settings check on 12 random windows (local CPU, summary only, no tree written; before the rejection rule):
+- median skate 0.164 → 0.027 m/s;
+- self-penetration not worse;
+- median of the per-window mean joint change 0.005 rad.
+
+Open item before any data run:
+- peak changes are large (p90 of max joint change 0.54 rad, p90 of max pelvis shift 10.5 cm);
+- 2 of the 12 windows got worse (now rejected by the rule).
+- A cap on peak change or a weight sweep is needed.
+
+Nothing runs on the data without the user's OK after S3 seed 1.
