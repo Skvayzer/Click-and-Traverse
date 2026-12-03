@@ -76,10 +76,11 @@ The solver sees only M: G1 qpos [T, 36], 50 Hz, in the chord frame, C0-levelled 
   - Fix-4 NLL;
   - γ_D [δ − pen_D]₊ phase-averaged, over valid non-support boxes; an off structure cannot block D (review fix 2);
   - λ0·K, K = number of structures (review fix 5);
-  - λ_phys·R_phys (sin²2ψ, height / aspect bounds, non-overlap of the supports of one structure); the 4 cm minimum
-    thickness is hard in the parametrisation (review fix 6);
-  - overlap barrier γ Σ [ε_o − sep]₊², ε_o = 5 mm, over boxes of distinct structures and structure / room-wall pairs
-    (parent decision after the review fixes; the window's room walls are drawn once before Stage 2);
+  - λ_phys·R_phys (sin²2ψ, height / aspect bounds); the 4 cm minimum thickness is hard in the parametrisation
+    (review fix 6);
+  - overlap barrier γ Σ [ε_o − sep]₊², ε_o = 5 mm, over boxes of distinct structures, support–support pairs inside one
+    structure (legs, posts) and structure / room-wall pairs, never a slab and its own supports (parent decisions after
+    the review fixes; the window's room walls are drawn once before Stage 2);
   - λ_sup·C_sup;
   - barrier γ Σ [m_target + ε − s]₊², ε = 5 mm; one m_target per window, shared by every restart (review fix 4).
 - Schedule: ρ 0.60 → 0.25; along-path parameters frozen for the first 30 % of steps; weights sharpened (τ 1 → 0.05),
@@ -90,7 +91,8 @@ The solver sees only M: G1 qpos [T, 36], 50 Hz, in the chord frame, C0-levelled 
     review fix 8);
   - COS distractors;
   - exact 100 Hz synth.verify, with a face-normal shrink for violations < 1 cm (face from the closest point, supports
-    follow; review fix 7), a reject below 4 cm thickness and a reject on any box overlap (review fix 8);
+    follow; review fix 7), a reject below 4 cm thickness and a reject on a box overlap deeper than 1 cm (review
+    fix 8, tolerance revised by the parent; the scene's max overlap is logged);
   - candidates ranked by L of the kept (binarised) boxes (review fix 5);
   - the explanation re-checked on the final boxes (parent condition Q1a).
 
@@ -305,8 +307,9 @@ The reasons are below.
 
 Each spec item, the code that implements it, and the check that shows it works. "done" means implemented as
 specified; how the item behaves on the unit cases is in the findings above. Self-check items come from
-`~/nat_data/pfgen/v2/selfcheck.json`: 17/17 PASS after the review fixes and the overlap barrier (11/11 at checkpoint
-A). Rows R1–R9 are the bug fixes after the Neon code review; R10 is the overlap barrier.
+`~/nat_data/pfgen/v2/selfcheck.json`: 18/18 PASS after the review fixes, the overlap barrier and the 1 cm overlap
+tolerance (11/11 at checkpoint A). Rows R1–R9 are the bug fixes after the Neon code review; R10 is the overlap barrier
+(support–support pairs added in the revision); R11 is the 1 cm overlap tolerance of `finalize`.
 
 | id | spec item | code | check | status |
 |---|---|---|---|---|
@@ -327,7 +330,7 @@ A). Rows R1–R9 are the bug fixes after the Neon code review; R10 is the overla
 | C3 | empirical / GPD p-values; Holm-Bonferroni alpha = 0.05 | cat_mjlab/pfv2/sig.py:85<br>cat_mjlab/pfv2/sig.py:137 | selfcheck:C.holm_and_null (C.holm_and_null PASS) | done |
 | C4 | arm null: Mahalanobis of (z_hand - z_pelvis, y_hand torso) + core occupancy (>= 50 % of cycles) | cat_mjlab/pfv2/sig.py:64<br>cat_mjlab/pfv2/sig.py:149 | unit (d) | done |
 | D1 | exact box SDF; s = d_k(p_s) - r_s over the 35 primitives; TorchFK Jacobians | cat_mjlab/pfv2/geom.py:33<br>cat_mjlab/pfv2/geom.py:74<br>cat_mjlab/pfv2/geom.py:89<br>cat_mjlab/pfv2/kkt.py:84 | selfcheck:D.box_sdf_formula, D.capsule_vs_bruteforce, D.box_box_sat_equals_collision, E.jacobian_vs_fd (D.box_sdf_formula PASS, D.capsule_vs_bruteforce PASS, D.box_box_sat_equals_collision PASS, E.jacobian_vs_fd PASS) | done |
-| D2 | Phi = sum_k w_k sum_s alpha_s phi(s), phi = 1/3 max(0, rho - u)^3; binarize / sharpen w | cat_mjlab/pfv2/geom.py:44<br>cat_mjlab/pfv2/stage2.py:280<br>cat_mjlab/pfv2/stage2.py:445 | selfcheck:D.phi_cubic (D.phi_cubic PASS) | done |
+| D2 | Phi = sum_k w_k sum_s alpha_s phi(s), phi = 1/3 max(0, rho - u)^3; binarize / sharpen w | cat_mjlab/pfv2/geom.py:44<br>cat_mjlab/pfv2/stage2.py:269<br>cat_mjlab/pfv2/stage2.py:434 | selfcheck:D.phi_cubic (D.phi_cubic PASS) | done |
 | E1 | J0 with tau_a = sqrt(R/Q) ~ 0.3-0.5 s (body space, allowed by the idea doc) | cat_mjlab/pfv2/kkt.py:108 | unit (e) uses J0 deltas | done |
 | E2 | stance contacts J_c with closed-form lambda projection | cat_mjlab/pfv2/kkt.py:140<br>cat_mjlab/pfv2/kkt.py:154<br>cat_mjlab/pfv2/kktterm.py:22 | unit (e) KKT residual true vs perturbed | done (wired last) |
 | E3 | KKT residual with SG-smoothed qdd | cat_mjlab/pfv2/kkt.py:96<br>cat_mjlab/pfv2/kktterm.py:66 | unit (e) | done (wired last) |
@@ -336,12 +339,12 @@ A). Rows R1–R9 are the bug fixes after the Neon code review; R10 is the overla
 | G1 | 10 cm grid; V_Delta = Swept(Q0) minus (Swept(M) dilated by m) | cat_mjlab/pfv2/stage1.py:56 | unit (a)-(d) stage1 records | done |
 | G2 | convex problem in w: NLL + KKT LS + lambda1 |w|_1 | cat_mjlab/pfv2/stage1.py:191<br>cat_mjlab/pfv2/kktterm.py:89 | projected-gradient norm and KKT residual of w in each record | done |
 | G3 | active voxels (w > 0.05 max w) -> <= 3 boxes; grounded and overhead topologies | cat_mjlab/pfv2/stage1.py:216<br>cat_mjlab/pfv2/run.py:72 | unit (a), (b) | done |
-| H1 | Adam ~200 steps x 8 restarts | cat_mjlab/pfv2/stage2.py:62<br>cat_mjlab/pfv2/stage2.py:407 | unit records (hist) | done |
-| H2 | 4 primitives: grounded; 2-post bridge (z0 lift <= 15 cm, slim depth); 4-leg table (outward); cantilever (wall >= 1 m, aspect <= 0.8) | cat_mjlab/pfv2/stage2.py:82<br>cat_mjlab/pfv2/stage2.py:191 | unit (a) | done |
-| H3 | objective: NLL + small KKT + gamma_D [delta - pen_D]_+ + lambda0 K (K = number of structures) + lambda_phys R_phys + lambda_sup C_sup + barrier gamma sum max(0, m_target + eps - s)^2, eps = 5 mm | cat_mjlab/pfv2/stage2.py:288<br>cat_mjlab/pfv2/stage2.py:58<br>cat_mjlab/pfv2/stage2.py:345 | unit (a)-(e); selfcheck:REV.dmargin_positive_when_D_unblocked (REV.dmargin_positive_when_D_unblocked PASS) | done |
-| H4 | rho homotopy 0.60 -> 0.25; transverse (v) before along-path (u) | cat_mjlab/pfv2/stage2.py:416<br>cat_mjlab/pfv2/stage2.py:63 | code reading | done |
-| H5 | corridor sealing (limit from the outermost box incl. supports; no overlap with other structures or room walls; cantilever reach / wall length kept <= 0.8); symmetric two-wall gap for yaw | cat_mjlab/pfv2/stage2.py:476<br>cat_mjlab/pfv2/stage2.py:534<br>cat_mjlab/pfv2/run.py:104 | selfcheck:REV.seal_aspect_and_walls; unit renders (REV.seal_aspect_and_walls PASS) | done |
-| H6 | 100 Hz verify; face-normal shrink for < 1 cm (face from the closest point, supports follow); reject thickness < 4 cm or any box overlap | cat_mjlab/pfv2/stage2.py:660<br>cat_mjlab/pfv2/stage2.py:597<br>cat_mjlab/pfv2/stage2.py:707 | selfcheck:H.shrink_verify, REV.shrink_one_step_bottom_face (H.shrink_verify PASS, REV.shrink_one_step_bottom_face PASS) | done |
+| H1 | Adam ~200 steps x 8 restarts | cat_mjlab/pfv2/stage2.py:66<br>cat_mjlab/pfv2/stage2.py:396 | unit records (hist) | done |
+| H2 | 4 primitives: grounded; 2-post bridge (z0 lift <= 15 cm, slim depth); 4-leg table (outward); cantilever (wall >= 1 m, aspect <= 0.8) | cat_mjlab/pfv2/stage2.py:86<br>cat_mjlab/pfv2/stage2.py:195 | unit (a) | done |
+| H3 | objective: NLL + small KKT + gamma_D [delta - pen_D]_+ + lambda0 K (K = number of structures) + lambda_phys R_phys + lambda_sup C_sup + barrier gamma sum max(0, m_target + eps - s)^2, eps = 5 mm | cat_mjlab/pfv2/stage2.py:277<br>cat_mjlab/pfv2/stage2.py:61<br>cat_mjlab/pfv2/stage2.py:334 | unit (a)-(e); selfcheck:REV.dmargin_positive_when_D_unblocked (REV.dmargin_positive_when_D_unblocked PASS) | done |
+| H4 | rho homotopy 0.60 -> 0.25; transverse (v) before along-path (u) | cat_mjlab/pfv2/stage2.py:405<br>cat_mjlab/pfv2/stage2.py:67 | code reading | done |
+| H5 | corridor sealing (limit from the outermost box incl. supports; no overlap with other structures or room walls; cantilever reach / wall length kept <= 0.8); symmetric two-wall gap for yaw | cat_mjlab/pfv2/stage2.py:465<br>cat_mjlab/pfv2/stage2.py:523<br>cat_mjlab/pfv2/run.py:104 | selfcheck:REV.seal_aspect_and_walls; unit renders (REV.seal_aspect_and_walls PASS) | done |
+| H6 | 100 Hz verify; face-normal shrink for < 1 cm (face from the closest point, supports follow); reject thickness < 4 cm or a box overlap deeper than 1 cm (R11) | cat_mjlab/pfv2/stage2.py:650<br>cat_mjlab/pfv2/stage2.py:587<br>cat_mjlab/pfv2/stage2.py:697 | selfcheck:H.shrink_verify, REV.shrink_one_step_bottom_face (H.shrink_verify PASS, REV.shrink_one_step_bottom_face PASS) | done |
 | I1 | SVGD P = 6 (3 grounded + 3 overhead/hybrid), target exp(-gamma L), RBF kernel | cat_mjlab/pfv2/svgd.py:42<br>cat_mjlab/pfv2/svgd.py:28<br>cat_mjlab/pfv2/run.py:206 | unit --mode svgd | done (last) |
 | I2 | 3-6 distinct verified scenes per window; m_target ~ U(0.055, 0.14), one draw per window shared by all restarts / particles | cat_mjlab/pfv2/run.py:212<br>cat_mjlab/pfv2/svgd.py:87 | unit --mode svgd (distinct count) | done |
 | I3 | PF-SVGD = all particles; PF-MAP = best particle | cat_mjlab/pfv2/run.py:274<br>cat_mjlab/pfv2/run.py:281 | unit --mode svgd | done |
@@ -351,22 +354,23 @@ A). Rows R1–R9 are the bug fixes after the Neon code review; R10 is the overla
 | J3 | thresholds (c 0.65, R2 0.25, align 0.20) calibrated on TRAIN COS vs TRAIN gestures | cat_mjlab/pfv2/explain.py:24 | after checkpoint A (tuning step) | defaults only |
 | J4 | clip-name filter only as a separately reported complement | - | not used anywhere in pfv2 | done |
 | K1 | no premature break (all restarts / seeds evaluated) | cat_mjlab/pfv2/run.py:232 | code reading | done |
-| K2 | overlap checks include supports; overlap barrier in the optimiser (R10); hard overlap reject of the final scene | cat_mjlab/pfv2/stage2.py:227<br>cat_mjlab/pfv2/stage2.py:568<br>cat_mjlab/pfv2/stage2.py:574 | selfcheck:REV.seal_aspect_and_walls; unit records (finalize.overlap_ok) (REV.seal_aspect_and_walls PASS) | done |
-| K3 | 100 Hz everywhere (verify, masked pen) | cat_mjlab/pfv2/explain.py:46<br>cat_mjlab/pfv2/stage2.py:674 | selfcheck:K.100Hz_sizes (K.100Hz_sizes PASS) | done |
-| K4 | same thickness rule for old and new (hard in the parametrisation: every half extent >= 2.05 cm) | cat_mjlab/pfv2/stage2.py:718<br>cat_mjlab/pfv2/stage2.py:59 | applies in the eval step | done |
-| R1 | review fix 1: supports emitted with role 'support'; masked check / alignment see main elements only; thickness, R2_KKT, final NLL, unit checks and the SAT audit see main + support | cat_mjlab/pfv2/stage2.py:459<br>cat_mjlab/pfv2/run.py:243<br>scripts/pfv2_unit.py:62 | selfcheck:REV.masked_check_ignores_supports (REV.masked_check_ignores_supports PASS) | fixed |
-| R2 | review fix 2: D margin on valid non-support rows only; an off structure cannot block D (s_eff = s + (1 - w) 2 m); pen floored at -1 m | cat_mjlab/pfv2/stage2.py:321<br>cat_mjlab/pfv2/stage2.py:60 | selfcheck:REV.dmargin_positive_when_D_unblocked (REV.dmargin_positive_when_D_unblocked PASS) | fixed |
+| K2 | overlap checks include supports; overlap barrier in the optimiser (R10, support-support pairs included); the final scene is rejected for an overlap deeper than 1 cm (R11) | cat_mjlab/pfv2/stage2.py:216<br>cat_mjlab/pfv2/stage2.py:557<br>cat_mjlab/pfv2/stage2.py:563 | selfcheck:REV.seal_aspect_and_walls, REV.overlap_tolerance_1cm; unit records (finalize.overlap_ok, overlap_max) (REV.seal_aspect_and_walls PASS, REV.overlap_tolerance_1cm PASS) | done |
+| K3 | 100 Hz everywhere (verify, masked pen) | cat_mjlab/pfv2/explain.py:46<br>cat_mjlab/pfv2/stage2.py:664 | selfcheck:K.100Hz_sizes (K.100Hz_sizes PASS) | done |
+| K4 | same thickness rule for old and new (hard in the parametrisation: every half extent >= 2.05 cm) | cat_mjlab/pfv2/stage2.py:708<br>cat_mjlab/pfv2/stage2.py:62 | applies in the eval step | done |
+| R1 | review fix 1: supports emitted with role 'support'; masked check / alignment see main elements only; thickness, R2_KKT, final NLL, unit checks and the SAT audit see main + support | cat_mjlab/pfv2/stage2.py:448<br>cat_mjlab/pfv2/run.py:243<br>scripts/pfv2_unit.py:62 | selfcheck:REV.masked_check_ignores_supports (REV.masked_check_ignores_supports PASS) | fixed |
+| R2 | review fix 2: D margin on valid non-support rows only; an off structure cannot block D (s_eff = s + (1 - w) 2 m); pen floored at -1 m | cat_mjlab/pfv2/stage2.py:310<br>cat_mjlab/pfv2/stage2.py:63 | selfcheck:REV.dmargin_positive_when_D_unblocked (REV.dmargin_positive_when_D_unblocked PASS) | fixed |
 | R3 | review fix 3: empty Stage 1 -> REJECT (empty_theta), not FAIL | cat_mjlab/pfv2/run.py:197 | code reading (no unit case has an empty Stage 1) | fixed |
 | R4 | review fix 4: one m_target per window, shared by restarts / particles | cat_mjlab/pfv2/run.py:212 | unit records (rec['m_target']) | fixed |
-| R5 | review fix 5: MDL counts structures; candidates ranked by L of the kept (binarised) boxes | cat_mjlab/pfv2/stage2.py:336<br>cat_mjlab/pfv2/stage2.py:433<br>cat_mjlab/pfv2/run.py:227 | unit records (L = kept, L_soft = tau1) | fixed |
-| R6 | review fix 6: 4 cm thickness hard in the parametrisation (half extent >= 2.05 cm for slabs, posts, legs, walls) | cat_mjlab/pfv2/stage2.py:59<br>cat_mjlab/pfv2/stage2.py:131 | unit records (thick_ok rejects) | fixed |
-| R7 | review fix 7: shrink face from the closest point (-ds/dc), supports follow a moved slab face | cat_mjlab/pfv2/stage2.py:597<br>cat_mjlab/pfv2/stage2.py:619 | selfcheck:REV.shrink_one_step_bottom_face (REV.shrink_one_step_bottom_face PASS) | fixed |
-| R8 | review fix 8: seal keeps the cantilever aspect, measures the limit from the outermost box, never overlaps a room wall; finalize rejects any overlap | cat_mjlab/pfv2/stage2.py:534<br>cat_mjlab/pfv2/stage2.py:574 | selfcheck:REV.seal_aspect_and_walls (REV.seal_aspect_and_walls PASS) | fixed |
+| R5 | review fix 5: MDL counts structures; candidates ranked by L of the kept (binarised) boxes | cat_mjlab/pfv2/stage2.py:325<br>cat_mjlab/pfv2/stage2.py:422<br>cat_mjlab/pfv2/run.py:227 | unit records (L = kept, L_soft = tau1) | fixed |
+| R6 | review fix 6: 4 cm thickness hard in the parametrisation (half extent >= 2.05 cm for slabs, posts, legs, walls) | cat_mjlab/pfv2/stage2.py:62<br>cat_mjlab/pfv2/stage2.py:135 | unit records (thick_ok rejects) | fixed |
+| R7 | review fix 7: shrink face from the closest point (-ds/dc), supports follow a moved slab face | cat_mjlab/pfv2/stage2.py:587<br>cat_mjlab/pfv2/stage2.py:609 | selfcheck:REV.shrink_one_step_bottom_face (REV.shrink_one_step_bottom_face PASS) | fixed |
+| R8 | review fix 8: seal keeps the cantilever aspect, measures the limit from the outermost box, never overlaps a room wall; finalize gets a hard overlap check (tolerance revised to 1 cm in R11) | cat_mjlab/pfv2/stage2.py:523<br>cat_mjlab/pfv2/stage2.py:563 | selfcheck:REV.seal_aspect_and_walls (REV.seal_aspect_and_walls PASS) | fixed |
 | R9 | review fix 9: Sweeper index clamped to [0, shape - 1] | cat_mjlab/pfv2/grid.py:114 | selfcheck:REV.frame_max_at_zmax (REV.frame_max_at_zmax PASS) | fixed |
-| R10 | parent decision after the fixes: overlap barrier gamma sum max(0, eps_o - sep)^2, eps_o = 5 mm, gamma = the clearance barrier's, over boxes of distinct structures and structure / room-wall pairs (never a slab and its own supports); the window's room walls drawn once before Stage 2; finalize keeps the zero-overlap reject | cat_mjlab/pfv2/stage2.py:227<br>cat_mjlab/pfv2/stage2.py:339<br>cat_mjlab/pfv2/stage2.py:700<br>cat_mjlab/pfv2/run.py:216 | selfcheck:REV.overlap_barrier_margin; unit records (parts.ovl_barrier) (REV.overlap_barrier_margin PASS) | done |
+| R10 | parent decisions after the fixes: overlap barrier gamma sum max(0, eps_o - sep)^2, eps_o = 5 mm, gamma = the clearance barrier's (1e4), over boxes of distinct structures, support-support pairs inside one structure (legs, posts; revised) and structure / room-wall pairs, never a slab and its own supports; it replaces the soft overlap penalty in R_phys; the window's room walls drawn once before Stage 2 | cat_mjlab/pfv2/stage2.py:216<br>cat_mjlab/pfv2/stage2.py:227<br>cat_mjlab/pfv2/stage2.py:328<br>cat_mjlab/pfv2/stage2.py:690<br>cat_mjlab/pfv2/run.py:216 | selfcheck:REV.overlap_barrier_margin; unit records (parts.ovl_barrier) (REV.overlap_barrier_margin PASS) | done |
+| R11 | parent decision, revised: finalize rejects only an overlap deeper than OVERLAP_TOL = 1 cm (the verify-shrink scale; COS has no overlap check and static MuJoCo boxes do not collide), on every pair overlaps() checks (structure vs other structures, room walls, distractors; supports of one structure vs each other); the scene's max overlap is logged (finalize.overlap_max) | cat_mjlab/pfv2/stage2.py:64<br>cat_mjlab/pfv2/stage2.py:709<br>cat_mjlab/pfv2/stage2.py:712 | selfcheck:REV.overlap_tolerance_1cm; unit records (finalize.overlap_max); overlap histogram (REV.overlap_tolerance_1cm PASS) | done |
 | Q1 | interpretation, approved by parent 2026-12-03: barrier / Phi sums on 25 Hz optimisation frames inside Adam; exact 100 Hz verify + face-normal shrink after (idea doc §1.3 wording; Fix-4's 100 Hz constraint holds for every emitted scene because the post-check is hard). Conditions: explanation re-checked after a shrink, per-window shrink log, re-optimise with a 100 Hz barrier if > 5 % shrink / > 2 % verify rejects on tuning | cat_mjlab/pfv2/run.py:19<br>cat_mjlab/pfv2/run.py:246<br>cat_mjlab/pfv2/run.py:284 | rec['shrink'], rec['map']['nll_gain']; (c) at tuning | approved |
 | Q2 | interpretation, approved by parent 2026-12-03: the 11 body boxes use the separating-axis value (= collision.box_box_separation, the verifier's geometry) in barrier and Phi; idea doc §1.1 allows the 35 proxy primitives | cat_mjlab/pfv2/geom.py:89<br>scripts/pfv2_sat_audit.py:50 | selfcheck:D.sat_exact_face_separated; sat_audit.json (edge-edge share, gap to exact on 5 real windows) (D.sat_exact_face_separated PASS) | approved |
-| Q3 | interpretation, approved by parent 2026-12-03: C_sup = summed support-box volume / 2.5e-3 m^3 (5 x 5 x 100 cm post), unitless; the docs name C_sup without a definition and a box count would double-count lambda0 K; lambda_sup tuned on TRAIN | cat_mjlab/pfv2/stage2.py:61 | code reading | approved |
+| Q3 | interpretation, approved by parent 2026-12-03: C_sup = summed support-box volume / 2.5e-3 m^3 (5 x 5 x 100 cm post), unitless; the docs name C_sup without a definition and a box count would double-count lambda0 K; lambda_sup tuned on TRAIN | cat_mjlab/pfv2/stage2.py:65 | code reading | approved |
 | Q4 | interpretation (docs allow it): body-space J0 over 57 body points | cat_mjlab/pfv2/kkt.py:108 | - | allowed |
 | Q5 | interpretation, accepted by parent: gait_bank_v2 = v1 selection rule + Fix-1 QC as pass condition, TRAIN takes only | scripts/pfv2_build.py:66 | selfcheck:A.bank_v2_qc_all_pass (A.bank_v2_qc_all_pass PASS) | accepted |
 
@@ -664,7 +668,7 @@ evidence of the wrong-face bug; the old and new face rules agree on it.
   - ε_o = 5 mm, and γ = 1e4, the clearance barrier's γ.
   - sep is the exact separating-axis value (`geom.body_box_signed`).
   - Pairs: boxes of distinct structures, and a structure box with a room wall. Never a slab with its own supports.
-- `finalize` keeps its zero-overlap reject as the safety net. No post-hoc resolver.
+- `finalize` keeps its zero-overlap reject as the safety net. No post-hoc resolver. (Revised below: 1 cm tolerance.)
 
 **Implementation** (conformance R10).
 - `stage2.overlap_barrier` adds γ·(clearance barrier + overlap barrier) to L and records `parts.ovl_barrier`.
@@ -673,7 +677,7 @@ evidence of the wrong-face bug; the old and new face rules agree on it.
     before Stage 2, by `stage2.window_walls` with the window seed (the walls restart 0 drew before).
   - The barrier and `finalize` share these walls for every restart.
   - Before, each restart drew its own walls inside `finalize`. Distractors are still drawn per restart.
-- **Not covered: support–support pairs of one structure** (table legs, bridge posts).
+- **Not covered: support–support pairs of one structure** (table legs, bridge posts; added in the revision below).
   - They stay in the soft R_phys term with margin 0, as before, because the decision names only distinct structures
     and room walls.
   - Flag: all 5 overlap rejects whose overlap barrier is 0 are leg–leg overlaps inside one table (sep −7.7 to
@@ -760,3 +764,141 @@ Full table:
 - **spec (b), (c):** unchanged. (c) is EMPTY, with 10/10 real walks EMPTY.
 - **Not done:** no tuning, no SVGD rerun, no cluster, no spec change. The direction and the 5 decisions stay with the
   user.
+
+
+### Overlap tolerance and support–support barrier (parent decision, revised, 2026-12-03)
+
+**Decision** (revises the zero-overlap reject above).
+- Why: the old COS generator has no overlap check at all (`cos/synth.py`), and static MuJoCo world boxes do not collide
+  with each other. A few mm of interpenetration between obstacle boxes is neither a physics problem nor visible. A zero
+  tolerance was stricter than COS and turned scenes that pass verify into FAIL: lean (b) restarts 0/1, with 0.42 /
+  3.5 mm overlap and m_clear about 10 cm.
+- `finalize` rejects only an overlap deeper than 1 cm, the same scale as the < 1 cm verify shrink. This applies to
+  every box pair `overlaps()` checks. The scene's max overlap is logged.
+- The overlap barrier (ε_o = 5 mm, γ = 1e4) is extended to support–support pairs inside one structure (table legs,
+  bridge posts). A slab and its own supports stay excluded.
+- Steps stay at 200; the step count is a tuning item.
+
+**Implementation** (conformance R10, R11).
+- `stage2.OVERLAP_TOL = 0.01`. `finalize` calls `overlaps(allb, tol=OVERLAP_TOL)` and records `overlap_max` (the
+  deepest overlap over the checked pairs, 0 if none) and `overlap_tol`. `overlaps()` keeps its strict 0.1 mm default
+  for the self-checks.
+- The checked pairs are unchanged:
+  - each structure box against the boxes of other structures, the room walls and the distractors;
+  - the supports of one structure against each other.
+- `stage2.overlap_barrier`: the pair mask is now "distinct structures, or both boxes are supports". It is per scene,
+  because the support flags are per scene.
+- The soft same-structure support term (`overlap()`, margin 0, in R_phys) is removed; the barrier replaces it.
+
+**Self-check: 18/18 PASS** (`~/nat_data/pfgen/v2/selfcheck.json`).
+- REV.overlap_barrier_margin, new case: a table with a slab 3.1 cm deep along the path (narrower than 2·HMIN) on legs
+  of 2.05 cm.
+  - Its two leg–leg pairs, each at sep −20.0 mm, give 2·(25 mm)² = 1.25e-3, equal to the leg-pairs-only reference.
+  - The four slab–leg pairs (sep 0) are excluded.
+  - ∂/∂hu < 0, so the gradient widens the table.
+  - The earlier cases are unchanged: 3 mm gap 4.0e-6, 10 mm gap 0, slab with its own posts 0, 2 mm from a wall 9.0e-6.
+- REV.overlap_tolerance_1cm (new):
+  - two grounded structures beside the walk overlapping by 5 mm pass `finalize`'s overlap check, with overlap_max =
+    5.0 mm;
+  - by 15 mm they fail it, with overlap_max = 15.0 mm and one offending pair;
+  - two legs of one structure overlapping by 5 mm pass at 1 cm and fail at the strict 0.1 mm default.
+
+**Regression check** (`~/nat_data/pfgen/v2/unit_{spec,lean}_tol`).
+- Same command and limits as above. Peak RSS 4.4 / 3.3 GB; wall clock 8.3 / 5.8 min.
+- These unit cases are weak (Neon §5), so this is a regression check, not a result.
+- Terms used below:
+  - "verify-passed": the 100 Hz verify passes after the shrink, and thick_ok holds.
+  - "accepted": every check passes, including the overlap check and the explanation re-check after a shrink. The
+    earlier tables call this column "verified".
+
+Compact view, one column per state:
+
+| config | case | before | after fixes | after overlap barrier | after tolerance |
+|---|---|---|---|---|---|
+| spec | (a) | REJECT ✗; bridge, bridge, bottom 1.146; thick 3, overlap 0 | REJECT ✗; cantilever, cantilever, bottom 1.087; thick 0, overlap 2 | REJECT ✗; bridge, bridge, bottom 1.063; thick 0, overlap 2 | REJECT ✗; bridge, bridge, bottom 1.062; thick 0, overlap 1 |
+| spec | (b) | REJECT ✓; grounded; thick 0, overlap 0 | REJECT ✓; grounded; thick 0, overlap 0 | REJECT ✓; grounded; thick 0, overlap 0 | REJECT ✓; grounded; thick 0, overlap 0 |
+| spec | (c) | EMPTY ✓; —; thick 0, overlap 0 | EMPTY ✓; —; thick 0, overlap 0 | EMPTY ✓; —; thick 0, overlap 0 | EMPTY ✓; —; thick 0, overlap 0 |
+| spec | (d) | REJECT ✓; θ* = ∅; thick 0, overlap 0 | REJECT ✓; grounded; thick 0, overlap 5 | REJECT ✓; grounded; thick 0, overlap 3 | REJECT ✓; grounded; thick 0, overlap 3 |
+| lean | (a) | REJECT ✓; bridge, bottom 1.137; thick 2, overlap 0 | REJECT ✓; bridge, bottom 1.063; thick 0, overlap 1 | REJECT ✓; table, bottom 1.062; thick 0, overlap 0 | REJECT ✓; bridge, bottom 1.076; thick 0, overlap 0 |
+| lean | (b) | REJECT ✓; grounded, grounded; thick 3, overlap 0 | FAIL ✗; —; thick 0, overlap 8 | FAIL ✗; —; thick 0, overlap 8 | REJECT ✓; grounded, grounded; thick 0, overlap 4 |
+| lean | (c) | EMPTY ✓; —; thick 0, overlap 0 | EMPTY ✓; —; thick 0, overlap 0 | EMPTY ✓; —; thick 0, overlap 0 | EMPTY ✓; —; thick 0, overlap 0 |
+| lean | (d) | REJECT ✓; grounded; thick 6, overlap 0 | REJECT ✓; grounded; thick 0, overlap 5 | REJECT ✓; grounded; thick 0, overlap 3 | REJECT ✓; grounded; thick 0, overlap 3 |
+
+Full row, after tolerance:
+
+| config | case | | outcome | geometric | dmargin (MAP) | cands dmargin > 0 | thick_ok rejects | overlap rejects | accepted / all-off / restarts | MAP topology | slab bottom (m) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| spec | (a) | after tolerance | REJECT | False | 0.000 | 0/8 | 0 | 1 | 4 / 0 / 8 | bridge, bridge | 1.062 |
+| spec | (b) | after tolerance | REJECT | True | 0.000 | 6/8 | 0 | 0 | 8 / 0 / 8 | grounded | — |
+| spec | (c) | after tolerance | EMPTY | True | — | 0/0 | 0 | 0 | 0 / 0 / 0 | — | — |
+| spec | (d) | after tolerance | REJECT | True | 0.000 | 1/8 | 0 | 3 | 2 / 0 / 8 | grounded | — |
+| lean | (a) | after tolerance | REJECT | True | 0.000 | 2/8 | 0 | 0 | 5 / 0 / 8 | bridge | 1.076 |
+| lean | (b) | after tolerance | REJECT | True | 0.000 | 0/8 | 0 | 4 | 2 / 0 / 8 | grounded, grounded | — |
+| lean | (c) | after tolerance | EMPTY | True | — | 0/0 | 0 | 0 | 0 / 0 / 0 | — | — |
+| lean | (d) | after tolerance | REJECT | True | 0.000 | 1/8 | 0 | 3 | 2 / 0 / 8 | grounded | — |
+
+**Overlap histogram of the verified candidates.**
+- Scope: candidates that pass the 100 Hz verify (after shrink) and thick_ok, from the 48 restarts of (a)/(b)/(d), spec
+  + lean. (c) has no candidates.
+- Value: the scene's deepest overlap over the pairs `overlaps()` checks. "0" means < 0.1 mm; the bins are inclusive
+  at 5 and 10 mm.
+- `fix_review/regress_table.json` → `_overlap_hist`.
+
+| state | config | verify-passed | 0 | 0–5 mm | 5–10 mm | > 10 mm | max (mm) | accepted |
+|---|---|---|---|---|---|---|---|---|
+| after fixes | spec | 14 | 11 | 0 | 0 | 3 | 121.0 | 11 |
+| after fixes | lean | 8 | 5 | 0 | 2 | 1 | 122.2 | 5 |
+| after fixes | **all** | 22 | 16 | 0 | 2 | 4 | 122.2 | 16 |
+| after overlap barrier | spec | 15 | 13 | 0 | 1 | 1 | 100.9 | 13 |
+| after overlap barrier | lean | 9 | 6 | 2 | 0 | 1 | 100.6 | 6 |
+| after overlap barrier | **all** | 24 | 19 | 2 | 1 | 2 | 100.9 | 19 |
+| after tolerance | spec | 15 | 13 | 0 | 1 | 1 | 100.9 | 14 |
+| after tolerance | lean | 10 | 7 | 2 | 0 | 1 | 100.6 | 9 |
+| after tolerance | **all** | 25 | 20 | 2 | 1 | 2 | 100.9 | 23 |
+
+- After tolerance, the 5 verified candidates with overlap > 0:
+  - 0–5 mm: lean (b) restarts 0 / 1, two grounded boxes, 0.42 / 3.47 mm. Accepted.
+  - 5–10 mm: spec (a) restart 7, a table pair, 7.68 mm leg–leg. Accepted.
+  - > 10 mm: spec / lean (d) restart 5, a cantilever 10.1 cm inside a room wall (L 228 / 227; the MAP has
+    L 3.26 / 3.15). Rejected.
+- Accepted: 19 → 23 of 48. The only verified candidates not accepted are the two > 10 mm ones.
+
+**Notes.**
+- **lean (b): FAIL → REJECT**, the checkpoint-A outcome.
+  - The MAP is restart 0: two grounded boxes, 0.42 mm overlap, L 8.91. Restart 1 (3.47 mm, L 10.73) is also
+    accepted.
+  - The geometric check passes: both boxes stand on the line, inside the true pillar's footprint.
+  - REJECT reason: coverage, c̄ = 0.182, as at checkpoint A.
+  - Both restarts are the same as in the barrier run (same L, same overlap). Grounded boxes have no supports, so
+    neither change touches them.
+  - The other six restarts fail verify (by 12 cm).
+- **Leg–leg overlaps after the support–support barrier.**
+  - spec (a) restart 7 (7.68 mm, now accepted): the overlap does not come from the optimiser.
+    - In Stage 2, its legs touch exactly (sep = 0; barrier 4 × 2.5e-5 = 1e-4).
+    - In `finalize`, verify then shrinks the table's +u face by 7.68 mm. The legs on that side move with the face
+      (review fix 7) into the opposite legs.
+    - So any shrink of a table whose legs touch creates a leg–leg overlap equal to the shrink. A shrink is < 1 cm by
+      construction, so the 1 cm tolerance always admits it.
+  - Flag (a property of the leg parametrisation; not changed):
+    - Legs touch exactly whenever the leg size is clamped at half the slab: lu = 0.5·hu when s7 ≥ 0.5·hu − HMIN.
+    - There, sep = 2hu − 4lu ≡ 0, and its gradient with respect to hu and s7 is 0. The barrier becomes a flat
+      γ·2.5e-5 = 0.25 per touching pair that the optimiser cannot remove.
+    - spec (a) restarts 3 / 7 (two tables each) pay +1.00 in L: 17.07 → 18.07 and 17.22 → 18.22.
+    - This changes the ranking, not the scene. Their MAP (restart 2, a bridge pair) is unchanged.
+  - The narrow tables (hu < 2·HMIN) in restarts that fail verify still overlap by 10–17 mm: lean (b) restarts 3 / 7,
+    and spec / lean (d) restart 3.
+    - Their barrier is 5e-4 to 1e-3 (γ times that: 5–10), small next to their clearance-barrier terms (L 1800–10000).
+    - After 200 steps the overlap is about the same (spec (d) restart 3: 14.70 → 14.59 mm).
+- **lean (a): MAP table → bridge** (restart 6, bottom 1.076 m; truth 1.05 m). The geometric check passes.
+  - Restart 6 is unchanged (L 16.95).
+  - The former MAP, restart 7 (a table), now ends at L 17.08 instead of 16.92, with overlap barrier 0 at the end.
+    Inference, not checked with a history: the leg barrier changed its optimisation path.
+  - Accepted: 4 → 5. Restart 3, a table, now passes verify.
+- **spec (a):** same MAP (bridge pair, bottom 1.062 m), still a geometric fail with two overhead structures.
+  - Overlap rejects 2 → 1: restart 7 is now accepted; restart 5 (a cantilever pair, 30 mm) also fails verify.
+- **spec / lean (d):** same grounded-box MAP, still REJECT; 3 overlap rejects, all > 1 cm.
+- **spec (b), (c):** unchanged. (c) is EMPTY, with 10/10 real walks EMPTY in both configurations.
+- **Overlap rejects over (a)/(b)/(d): 16 → 11.** Rejects where the overlap is the only reason: 5 → 2 (the (d)
+  cantilever in a room wall, spec and lean).
+- **Not done:** no tuning (steps stay 200), no SVGD rerun, no cluster, no spec change. No more stage2 polishing until
+  the user picks the direction. The direction and the 5 decisions stay with the user.

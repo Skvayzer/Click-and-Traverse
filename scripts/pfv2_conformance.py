@@ -94,7 +94,7 @@ ITEMS = [
      [(P + "stage2.py", r"^def seal"), (P + "stage2.py", r"^def _grow_y"), (P + "run.py", r"^def gap_candidate")],
      "selfcheck:REV.seal_aspect_and_walls; unit renders", "done"),
     ("H6", "100 Hz verify; face-normal shrink for < 1 cm (face from the closest point, supports follow); reject "
-           "thickness < 4 cm or any box overlap",
+           "thickness < 4 cm or a box overlap deeper than 1 cm (R11)",
      [(P + "stage2.py", r"^def shrink_verify"), (P + "stage2.py", r"^def _face_toward"), (P + "stage2.py", r"^def finalize")],
      "selfcheck:H.shrink_verify, REV.shrink_one_step_bottom_face", "done"),
     ("I1", "SVGD P = 6 (3 grounded + 3 overhead/hybrid), target exp(-gamma L), RBF kernel",
@@ -121,9 +121,11 @@ ITEMS = [
     ("J4", "clip-name filter only as a separately reported complement", [], "not used anywhere in pfv2", "done"),
     ("K1", "no premature break (all restarts / seeds evaluated)", [(P + "run.py", r"for r in range\(sc.B\)")], "code reading",
      "done"),
-    ("K2", "overlap checks include supports; overlap barrier in the optimiser (R10); hard overlap reject of the final scene",
+    ("K2", "overlap checks include supports; overlap barrier in the optimiser (R10, support-support pairs included); "
+           "the final scene is rejected for an overlap deeper than 1 cm (R11)",
      [(P + "stage2.py", r"^def overlap_barrier"), (P + "stage2.py", r"^def _no_overlap"), (P + "stage2.py", r"^def overlaps")],
-     "selfcheck:REV.seal_aspect_and_walls; unit records (finalize.overlap_ok)", "done"),
+     "selfcheck:REV.seal_aspect_and_walls, REV.overlap_tolerance_1cm; unit records (finalize.overlap_ok, overlap_max)",
+     "done"),
     ("K3", "100 Hz everywhere (verify, masked pen)", [(P + "explain.py", r"qu = upsample"), (P + "stage2.py", r"v = verify\(")],
      "selfcheck:K.100Hz_sizes", "done"),
     ("K4", "same thickness rule for old and new (hard in the parametrisation: every half extent >= 2.05 cm)",
@@ -150,17 +152,26 @@ ITEMS = [
      [(P + "stage2.py", r"^def _face_toward"), (P + "stage2.py", r"^def _shrink_face")],
      "selfcheck:REV.shrink_one_step_bottom_face", "fixed"),
     ("R8", "review fix 8: seal keeps the cantilever aspect, measures the limit from the outermost box, never overlaps a room "
-           "wall; finalize rejects any overlap",
+           "wall; finalize gets a hard overlap check (tolerance revised to 1 cm in R11)",
      [(P + "stage2.py", r"^def _grow_y"), (P + "stage2.py", r"^def overlaps")], "selfcheck:REV.seal_aspect_and_walls",
      "fixed"),
     ("R9", "review fix 9: Sweeper index clamped to [0, shape - 1]", [(P + "grid.py", r"torch.minimum\(idx.clamp_min")],
      "selfcheck:REV.frame_max_at_zmax", "fixed"),
-    ("R10", "parent decision after the fixes: overlap barrier gamma sum max(0, eps_o - sep)^2, eps_o = 5 mm, gamma = the "
-            "clearance barrier's, over boxes of distinct structures and structure / room-wall pairs (never a slab and its "
-            "own supports); the window's room walls drawn once before Stage 2; finalize keeps the zero-overlap reject",
-     [(P + "stage2.py", r"^def overlap_barrier"), (P + "stage2.py", r"ovb = overlap_barrier"), (P + "stage2.py", r"^def window_walls"),
+    ("R10", "parent decisions after the fixes: overlap barrier gamma sum max(0, eps_o - sep)^2, eps_o = 5 mm, gamma = "
+            "the clearance barrier's (1e4), over boxes of distinct structures, support-support pairs inside one structure "
+            "(legs, posts; revised) and structure / room-wall pairs, never a slab and its own supports; it replaces the "
+            "soft overlap penalty in R_phys; the window's room walls drawn once before Stage 2",
+     [(P + "stage2.py", r"^def overlap_barrier"), (P + "stage2.py", r"pair = \(sid\[i\] != sid\[j\]\)\[None\] \| \(sup"),
+      (P + "stage2.py", r"ovb = overlap_barrier"), (P + "stage2.py", r"^def window_walls"),
       (P + "run.py", r"walls = stage2.window_walls")],
      "selfcheck:REV.overlap_barrier_margin; unit records (parts.ovl_barrier)", "done"),
+    ("R11", "parent decision, revised: finalize rejects only an overlap deeper than OVERLAP_TOL = 1 cm (the verify-shrink "
+            "scale; COS has no overlap check and static MuJoCo boxes do not collide), on every pair overlaps() checks "
+            "(structure vs other structures, room walls, distractors; supports of one structure vs each other); the "
+            "scene's max overlap is logged (finalize.overlap_max)",
+     [(P + "stage2.py", r"^OVERLAP_TOL = "), (P + "stage2.py", r"overlaps\(allb, tol=OVERLAP_TOL\)"),
+      (P + "stage2.py", r"overlap_max=max\(0., -overlap_min\)")],
+     "selfcheck:REV.overlap_tolerance_1cm; unit records (finalize.overlap_max); overlap histogram", "done"),
     # interpretations approved by the parent (2026-12-03)
     ("Q1", "interpretation, approved by parent 2026-12-03: barrier / Phi sums on 25 Hz optimisation frames inside Adam; "
            "exact 100 Hz verify + face-normal shrink after (idea doc §1.3 wording; Fix-4's 100 Hz constraint holds for "

@@ -13,12 +13,13 @@ Objective (Neon idea §1.3, §5.1; review Fix 4.2):
     + eta_kkt * KKT residual / residual(theta = 0)                                          (spec E; enabled last)
     + gamma_D * mean_phases [delta - pen_{D_geo, all}]_+                                    (soft whole-body D margin)
     + lambda0 * K   (K = sum_k w_k, the number of structures; supports are paid through C_sup) (MDL)
-    + lambda_phys * R_phys  (sin^2 2psi, height / aspect bounds, non-overlap of the supports of one structure; the 4 cm
-                             minimum thickness is hard in the parametrisation: every half extent >= HMIN = 2.05 cm)
+    + lambda_phys * R_phys  (sin^2 2psi, height / aspect bounds; the 4 cm minimum thickness is hard in the
+                             parametrisation: every half extent >= HMIN = 2.05 cm)
     + gamma * sum_{box pairs} [eps_o - sep]_+^2,  eps_o = 5 mm                              (overlap barrier, parent
-                             2026-12-03: pairs of boxes of distinct structures and pairs of a structure box and a room
-                             wall, exact separating-axis sep, unweighted like the clearance barrier; never between a
-                             slab and its own supports. The room walls are drawn once per window before Stage 2.)
+                             2026-12-03: pairs of boxes of distinct structures, support-support pairs inside one
+                             structure (legs, posts) and pairs of a structure box and a room wall, exact separating-axis
+                             sep, unweighted like the clearance barrier; never between a slab and its own supports. The
+                             room walls are drawn once per window before Stage 2.)
     + lambda_sup * C_sup    (support material: summed support-box volume / reference post 0.05 x 0.05 x 1 m;
                              interpretation approved by the parent 2026-12-03; lambda_sup = 2.5e-3 keeps the
                              pre-tuning weight of the unnormalised term, tuned on TRAIN with the other weights)
@@ -36,7 +37,9 @@ Bug fixes after the Neon code review (2026-12-03): supports are emitted with rol
 valid non-support boxes and an off structure cannot block D (s_eff = s + (1 - w) * 2 m); MDL counts structures;
 the 4 cm thickness is hard; shrink face from the closest point; seal keeps the cantilever aspect and the room walls.
 Overlap barrier (parent decision after the fixes, 2026-12-03): the soft lambda_phys [-sep]_+^2 penalty between structures
-is replaced by the hard-margin barrier above; finalize keeps its zero-overlap reject as the safety net.
+is replaced by the hard-margin barrier above (support-support pairs of one structure included); finalize rejects a
+scene only when an overlap is deeper than OVERLAP_TOL = 1 cm (parent, revised: COS has no overlap check and static MuJoCo
+boxes do not collide with each other; 1 cm = the verify-shrink scale) and logs the scene's max overlap.
 """
 from __future__ import annotations
 
@@ -58,6 +61,7 @@ NBOX = torch.tensor([1, 3, 5, 2])                # boxes per topology (reporting
 EPS = 0.005
 HMIN = 0.0205                                  # hard minimum half extent of every box (4 cm thickness rule, + 0.5 mm)
 OFF_SHIFT = 2.0                                # D margin: an off structure is moved (1 - w) * 2 m away from D
+OVERLAP_TOL = 0.01                             # finalize: reject only overlaps deeper than 1 cm (parent, revised)
 SUP_REF = 0.05 * 0.05 * 1.0                    # reference post volume (m^3): C_sup = support volume / SUP_REF (unitless)
 HP2 = dict(beta=50., Q=0.01, tau_a=0.4, lam0=0.10, lam_phys=1e4, lam_sup=2.5e-3, gamma=1e4, gamma_D=10.0, delta=0.03,
            eta_kkt=0.1, rho0=0.60, rho1=0.25, steps=200, restarts=8, lr=0.01, lr_ang=0.02, lr_logit=0.1, u_freeze=0.3,
@@ -150,7 +154,7 @@ class Scenes(torch.nn.Module):
         h[..., 0, 0], h[..., 0, 1], h[..., 0, 2] = hu, hv, 0.5 * (z1 - z0)
         valid[..., 0] = self.valid
         # bridge posts at the transverse ends; every support half extent >= HMIN (posts / legs of a slab narrower
-        # than 2 HMIN would touch each other: the overlap penalty pushes the slab wider)
+        # than 2 HMIN would touch each other: the overlap barrier on support-support pairs pushes the slab wider)
         s7, s8 = _sp(p[..., 7]), _sp(p[..., 8])
         pu = HMIN + torch.minimum(s7, hu - HMIN); pv = HMIN + torch.minimum(s8, (0.5 * hv - HMIN).clamp_min(0))
         lu = HMIN + torch.minimum(s7, (0.5 * hu - HMIN).clamp_min(0))
@@ -206,38 +210,23 @@ def r_phys(sc, bx, hp):
     ca = (topo == 3) & sc.valid
     pen = pen + (((hp["wall_min"] - 2 * bx["Lw"]).clamp_min(0) ** 2) * ca).sum(1)
     pen = pen + (((2 * st["hv"] - hp["cant_aspect"] * 2 * bx["Lw"]).clamp_min(0) ** 2) * ca).sum(1)
-    pen = pen + overlap(bx)
     return pen
 
 
-def overlap(bx):
-    """[B] soft R_phys term: sum over support-support pairs of one structure of [-sep]_+^2 (pairs of distinct structures
-    and structure / room-wall pairs are in overlap_barrier)."""
-    B, K, N = bx["valid"].shape
-    c = bx["c"].reshape(B, K * N, 3); h = bx["h"].reshape(B, K * N, 3); R = rotz_t(bx["psi"].reshape(B, K * N))
-    val = bx["valid"].reshape(B, K * N); sup = bx["sup"].reshape(B, K * N)
-    sid = torch.arange(K).repeat_interleave(N)
-    i, j = torch.triu_indices(K * N, K * N, 1)
-    keep = (sid[i] == sid[j])[None] & (sup[:, i] & sup[:, j])                     # [B, pairs]
-    s = body_box_signed(c[:, i], R[:, i], h[:, i], c[:, j], R[:, j], h[:, j])
-    ok = val[:, i] & val[:, j] & keep
-    return ((-s).clamp_min(0) ** 2 * ok).sum(1)
-
-
 def overlap_barrier(bx, walls, eps_o):
-    """[B] sum of max(0, eps_o - sep)^2 over pairs of valid boxes of distinct structures and over (valid structure box,
-    room wall) pairs; sep = exact separating-axis value (geom.body_box_signed). Unweighted by w, like the clearance
-    barrier. A slab and its own supports are never paired. walls: (c [W, 3], R [W, 3, 3], h [W, 3]) or None."""
+    """[B] sum of max(0, eps_o - sep)^2 over pairs of valid boxes of distinct structures, support-support pairs inside
+    one structure (legs, posts), and (valid structure box, room wall) pairs; sep = exact separating-axis value
+    (geom.body_box_signed). Unweighted by w, like the clearance barrier. A slab and its own supports are never paired.
+    walls: (c [W, 3], R [W, 3, 3], h [W, 3]) or None."""
     B, K, N = bx["valid"].shape
     KN = K * N
     c = bx["c"].reshape(B, KN, 3); h = bx["h"].reshape(B, KN, 3); R = rotz_t(bx["psi"].reshape(B, KN))
-    val = bx["valid"].reshape(B, KN)
+    val = bx["valid"].reshape(B, KN); sup = bx["sup"].reshape(B, KN)
     sid = torch.arange(K).repeat_interleave(N)
     i, j = torch.triu_indices(KN, KN, 1)
-    keep = sid[i] != sid[j]
-    i, j = i[keep], j[keep]
+    pair = (sid[i] != sid[j])[None] | (sup[:, i] & sup[:, j])                    # [B, pairs]
     s = body_box_signed(c[:, i], R[:, i], h[:, i], c[:, j], R[:, j], h[:, j])
-    out = ((eps_o - s).clamp_min(0) ** 2 * (val[:, i] & val[:, j])).sum(1)
+    out = ((eps_o - s).clamp_min(0) ** 2 * (val[:, i] & val[:, j] & pair)).sum(1)
     if walls is not None:
         cw, Rw, hw = walls
         W = len(cw)
@@ -572,9 +561,10 @@ def _no_overlap(A, B_, tol=1e-6):
 
 
 def overlaps(boxes, tol=1e-4):
-    """Hard non-overlap test of a final scene: every structure box (main / support) against the boxes of other
-    structures, room walls and distractors, and the supports of one structure against each other (a support touching
-    its own slab is the attachment, not an overlap). Returns (ok, min separation, offending pairs)."""
+    """Non-overlap test of a final scene: every structure box (main / support) against the boxes of other structures,
+    room walls and distractors, and the supports of one structure against each other (a support touching its own slab
+    is the attachment, not an overlap). ok = no checked pair overlaps deeper than tol (finalize: OVERLAP_TOL = 1 cm).
+    Returns (ok, min separation over the checked pairs, pairs deeper than tol)."""
     st = [i for i, b in enumerate(boxes) if b["role"] in ("main", "support")]
     if not st:
         return True, 10., []
@@ -706,7 +696,7 @@ def window_walls(geom, M, Dst, rng):
 
 def finalize(geom, M, Dst, boxes, rng, m_target, walls=None):
     """Room walls (COS rule; the window's walls when given), corridor sealing, distractors (COS rule), 100 Hz
-    verification with shrink, hard thickness and zero-overlap rejects."""
+    verification with shrink, hard thickness reject, overlap reject only beyond OVERLAP_TOL = 1 cm (max overlap logged)."""
     Mb, Db = Body(geom, M), Body(geom, Dst)
     xr = (float(min(M[:, 0].min(), 0.)) - 1.0, float(M[:, 0].max()) + 1.0)
     walls = [dict(w) for w in walls] if walls else room_walls(Mb, Db, rng, xr)
@@ -716,7 +706,8 @@ def finalize(geom, M, Dst, boxes, rng, m_target, walls=None):
     allb = struct + dis + walls
     allb, ver, sh = shrink_verify(geom, M, Dst, allb)
     thick_ok = all(2 * min(b["half"]) >= 0.04 - 1e-6 for b in allb if b["role"] in ("main", "support"))
-    overlap_ok, overlap_min, overlap_bad = overlaps(allb)
+    overlap_ok, overlap_min, overlap_bad = overlaps(allb, tol=OVERLAP_TOL)
     ok = bool(sh["ok"] and thick_ok and overlap_ok)
     return allb, dict(verify=ver, shrink=sh, seal=seal_log, thick_ok=thick_ok, overlap_ok=overlap_ok,
-                      overlap_min=overlap_min, overlaps=overlap_bad, ok=ok)
+                      overlap_min=overlap_min, overlap_max=max(0., -overlap_min), overlap_tol=OVERLAP_TOL,
+                      overlaps=overlap_bad, ok=ok)
