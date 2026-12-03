@@ -377,3 +377,13 @@ Job notes:
   29.6 GB from another user's long-running process outside our jobs.
 - The e5nat scripts now stop at once when the allocated GPU has < 20 GB free (BM nat-motion 7c48556). S4 is resubmitted
   in the next slot.
+
+### PI decision 2026-12-03 on S3 seed 0: option (b)
+
+- The verdict stands as pre-registered: S3 seed 0 FAILED 4 of 5 criteria and the skate falsifier fired. The thresholds
+  are not changed.
+- Secondary comparison against the data row, POST HOC: the skate and self-penetration thresholds (< 0.08 m/s, < 1 %) are
+  below the data's own values (0.175 m/s, 3.75 %).
+- S3 seed 1 runs as planned ("nocf:0 cos:1", then "ws:1 nocf:1").
+- Foot-locking code may be written and unit-tested in parallel. No foot-locking cleaning or retraining runs without the
+  user's OK after seed 1.
